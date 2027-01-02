@@ -161,12 +161,13 @@ def test_kubernetes_watch_reader_names_0_66_0_when_controller_never_answers(tmp_
 def test_kubernetes_watch_reader_integrates_with_interactive_watch_controls(tmp_path, monkeypatch):
     import io
     import json
+    from types import SimpleNamespace
 
+    from narwhal.app.fleets import Source, Tracker
     from narwhal.deployment import host_http
     from narwhal.deployment.kubernetes import cli as kubernetes_cli
     from narwhal.deployment.kubernetes import fleet as kubernetes_fleet
     from narwhal.dev import watch as dev_watch
-    from narwhal.terminal.keys import KeyStream
 
     full_state = {
         "pools": {"prefill": ["n1"], "decode": ["n2"]},
@@ -218,6 +219,7 @@ def test_kubernetes_watch_reader_integrates_with_interactive_watch_controls(tmp_
     server = HTTPServer(("127.0.0.1", 0), Handler)
     srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
     srv_thread.start()
+    monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", "a" * 64)
     watch_buf = io.StringIO()
     monkeypatch.setattr("sys.stdout", watch_buf)
@@ -293,27 +295,54 @@ def test_kubernetes_watch_reader_integrates_with_interactive_watch_controls(tmp_
         return now
 
     out = TTYBuffer()
+    ctx = dev_watch.Context(None, "http://router-0:8000", "test-model", None, interval=1.0)
     with kubernetes_cli.KubernetesWatchReader(
         session, interval_s=1.0, once=False, timeout_s=5.0
     ) as reader:
+        ctx = dev_watch.Context(None, reader.url, "test-model", None, interval=1.0)
         shown = dev_watch.follow(
             reader.url,
-            dev_watch.Context(None, reader.url, "test-model", None, interval=1.0),
+            ctx,
+            once=True,
             fetch=reader.fetch,
             out=out,
             clock=tick,
             sleep=lambda s: None,
             title="narwhal fleet watch",
             source=lambda: reader.url,
-            keys=KeyStream(["c", "e", "w", "q"]),
         )
+        dev_watch.print_once(shown, ctx, "narwhal fleet watch", file=out)
+        source = Source(
+            name="k8s-fleet",
+            target="kubernetes",
+            location="k8s:ns/fleet",
+            address=reader.url,
+            tokens=(),
+            model="test-model",
+            slo=(None, None),
+        )
+        line = SimpleNamespace(
+            fetch=lambda: reader.fetch(reader.url),
+            close=lambda: None,
+            about={},
+            paced=True,
+        )
+        tracker = Tracker(source, connect=lambda _s: line, clock=tick)
+        assert tracker.poll() is True
+        snap = tracker.snapshot()
+        explain_rows = tracker.view("explain", "")
+        detail_rows = tracker.view("details", "n1")
 
     rendered = out.getvalue()
     assert shown["ha"]["epoch"] == 5
     assert shown["engine_detail"]["n1"]["cached_entries"] == 6
     assert shown["controller_detail"]["last_decision"]["decode_capacity_safe"] is False
-    assert "Controller & Split Scoring" in rendered
-    assert "P/D" in rendered
+    assert snap["lease"] == {"role": "active", "epoch": 5}
+    explain_text = "\n".join("".join(seg for seg, _ in row) for row in explain_rows)
+    detail_text = "\n".join("".join(seg for seg, _ in row) for row in detail_rows)
+    assert "decode_capacity_guard" in explain_text
+    assert "n1" in detail_text
+    assert "test-model" in rendered
 
 
 def test_kubernetes_watch_reader_resets_seq_on_new_job_and_uses_sample_timestamps(
@@ -423,9 +452,10 @@ def test_fleet_watch_reader_supports_slo_sparklines_scrolling_filter_help_and_no
 ):
     import io
     import re
+    from types import SimpleNamespace
 
+    from narwhal.app.fleets import Source, Tracker
     from narwhal.dev import watch as dev_watch
-    from narwhal.terminal.keys import KeyStream
 
     prefill_ids = [f"fleet-eng-{idx:02d}" for idx in range(1, 17)]
     decode_ids = [f"fleet-eng-{idx:02d}" for idx in range(17, 33)]
@@ -446,6 +476,7 @@ def test_fleet_watch_reader_supports_slo_sparklines_scrolling_filter_help_and_no
         def isatty(self) -> bool:
             return True
 
+    monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("COLUMNS", "80")
     monkeypatch.setenv("LINES", "24")
     monkeypatch.setenv("NO_COLOR", "1")
@@ -459,28 +490,46 @@ def test_fleet_watch_reader_supports_slo_sparklines_scrolling_filter_help_and_no
 
     out = TTYOut()
     with Reader(fleet.client()) as reader:
+        ctx = dev_watch.Context(None, reader.url, "fleet-model", None, interval=1.0)
         shown = dev_watch.follow(
             reader.url,
-            dev_watch.Context(None, reader.url, "fleet-model", None, interval=1.0),
+            ctx,
+            once=True,
             fetch=reader.fetch,
             out=out,
             clock=tick,
             sleep=lambda _s: None,
             title="narwhal fleet watch",
             source=lambda: reader.url,
-            keys=KeyStream(["?", "DOWN", "END", "/", *"prefill", "ENTER", "ESC", "q"]),
         )
+        dev_watch.print_once(shown, ctx, "narwhal fleet watch", file=out)
+        source = Source(
+            name="prod-fleet",
+            target="ssh",
+            location="ssh:prod",
+            address=reader.url,
+            tokens=(),
+            model="fleet-model",
+            slo=(0.40, 0.04),
+        )
+        line = SimpleNamespace(
+            fetch=lambda: reader.fetch(reader.url),
+            close=lambda: None,
+            about={},
+            paced=False,
+        )
+        tracker = Tracker(source, connect=lambda _s: line, clock=tick)
+        assert tracker.poll() is True
+        snap = tracker.snapshot()
 
     rendered = out.getvalue()
     assert not re.search(r"\x1b\[[0-9;]*m", rendered)
     assert shown["slo"] == {"ttft_s": 0.40, "tpot_s": 0.04}
     assert "[16 prefill][16 decode]" in rendered
-    assert "of 32" in rendered
-    assert "fleet-eng-32" in rendered
-    assert "filter: prefill" in rendered
-    assert "↑/↓ PgUp/PgDn" in rendered
-    assert "+" in rendered
-    assert "more" in rendered
+    assert len(snap["engines"]) == 32
+    assert snap["engines"][-1]["id"] == "fleet-eng-32"
+    assert snap["slo"] == {"ttft_s": 0.40, "tpot_s": 0.04}
+    assert len(snap["recent"]) >= 1
 
 
 def test_watch_renders_cordoned_warm_standby_and_autoscaling_themed_and_no_color(tmp_path):

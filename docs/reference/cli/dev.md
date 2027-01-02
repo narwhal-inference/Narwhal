@@ -42,7 +42,7 @@ narwhal dev ask [-h] [--format {text,json}] [--run RUN] [--fleet NAME] [--repeat
 | `--max-tokens` | integer | `128` | Maximum output tokens per request. |
 | `--raw` | flag | | Print unformatted model output without Markdown styling. |
 
-Without `PROMPT` or `--repeat` on an interactive terminal (when `--format` is `text`), `ask` opens an interactive multi-turn chat REPL. Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. `--repeat`, `--concurrency` and `--max-tokens` are positive.
+Without `PROMPT` or `--repeat` on an interactive terminal (when `--format` is `text`), `ask` opens the `Ask` chat screen in the Narwhal app. Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. `--repeat`, `--concurrency` and `--max-tokens` are positive.
 
 ## `narwhal dev watch`
 
@@ -58,7 +58,7 @@ narwhal dev watch [-h] [--format {text,json}] [--run RUN] [--fleet NAME] [--inte
 | `--interval` | float | `1.0` | Seconds between redraws. |
 | `--once` | flag | | Print one frame from two samples one interval apart and exit. |
 
-`--interval` is positive.
+`--interval` is positive. On an interactive terminal without `--once` or `--format json`, `watch` opens the `Fleet` screen in the Narwhal app.
 
 ## `narwhal dev demo`
 

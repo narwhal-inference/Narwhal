@@ -27,8 +27,10 @@ from .terminal.console import (
     ColorMode,
     ThemeMode,
     reset_color_mode,
+    reset_theme_explicit,
     reset_theme_mode,
     set_color_mode,
+    set_theme_explicit,
     set_theme_mode,
 )
 
@@ -190,10 +192,11 @@ def color_arguments(argv: list[str]) -> tuple[list[str], ColorMode]:
     return stripped, selected
 
 
-def theme_arguments(argv: list[str]) -> tuple[list[str], ThemeMode]:
-    """Strip valid `--theme` flags from `argv` and return the remaining args and theme mode."""
+def _extract_theme(argv: list[str]) -> tuple[list[str], ThemeMode, bool]:
+    """Strip valid `--theme` flags from `argv` and report whether one was explicitly set."""
     stripped: list[str] = []
     selected: ThemeMode = "auto"
+    explicit = False
     index = 0
     while index < len(argv):
         value = argv[index]
@@ -204,14 +207,22 @@ def theme_arguments(argv: list[str]) -> tuple[list[str], ThemeMode]:
             choice = value.partition("=")[2]
             if choice in THEME_CHOICES:
                 selected = choice  # type: ignore[assignment]
+                explicit = True
                 index += 1
                 continue
         elif value == "--theme" and index + 1 < len(argv) and argv[index + 1] in THEME_CHOICES:
             selected = argv[index + 1]  # type: ignore[assignment]
+            explicit = True
             index += 2
             continue
         stripped.append(value)
         index += 1
+    return stripped, selected, explicit
+
+
+def theme_arguments(argv: list[str]) -> tuple[list[str], ThemeMode]:
+    """Strip valid `--theme` flags from `argv` and return the remaining args and theme mode."""
+    stripped, selected, _ = _extract_theme(argv)
     return stripped, selected
 
 
@@ -406,13 +417,15 @@ def invoke(
     raw = list(sys.argv[1:] if argv is None else argv)
     without_format, requested = output_arguments(raw)
     without_color, selected_color = color_arguments(without_format)
-    arguments, selected_theme = theme_arguments(without_color)
+    arguments, selected_theme, explicit_theme = _extract_theme(without_color)
     color_token = set_color_mode(selected_color)
     theme_token = set_theme_mode(selected_theme)
+    explicit_token = set_theme_explicit(explicit_theme)
     if not requested:
         try:
             return callback(arguments)
         finally:
+            reset_theme_explicit(explicit_token)
             reset_theme_mode(theme_token)
             reset_color_mode(color_token)
     result = _Result(command, operation)
@@ -525,5 +538,6 @@ def invoke(
         return exit_code
     finally:
         _active.reset(token)
+        reset_theme_explicit(explicit_token)
         reset_theme_mode(theme_token)
         reset_color_mode(color_token)

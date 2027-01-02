@@ -22,6 +22,7 @@ ForcedColorSystem = Literal["truecolor", "256", "standard"]
 
 _color_mode: ContextVar[ColorMode] = ContextVar("narwhal_color_mode", default="auto")
 _theme_mode: ContextVar[ThemeMode] = ContextVar("narwhal_theme_mode", default="auto")
+_theme_explicit: ContextVar[bool] = ContextVar("narwhal_theme_explicit", default=False)
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,21 @@ def reset_theme_mode(token: Token[ThemeMode]) -> None:
     _theme_mode.reset(token)
 
 
+def theme_explicit() -> bool:
+    """Whether `--theme` was explicitly provided on the command line."""
+    return _theme_explicit.get()
+
+
+def set_theme_explicit(explicit: bool) -> Token[bool]:
+    """Record whether `--theme` was explicitly provided and return the reset token."""
+    return _theme_explicit.set(explicit)
+
+
+def reset_theme_explicit(token: Token[bool]) -> None:
+    """Restore the previous explicit-theme flag from a context token."""
+    _theme_explicit.reset(token)
+
+
 def no_color_active(
     mode: ColorMode | None = None, *, environ: Mapping[str, str] | None = None
 ) -> bool:
@@ -192,16 +208,29 @@ def resolve_theme_kind(
     color: ColorMode | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> ThemeKind:
-    """Resolve `'dark'`, `'light'`, or `'no_color'` from flags, `NO_COLOR`, and `COLORFGBG`."""
+    """Resolve `'dark'`, `'light'`, or `'no_color'` from flags, env, settings, and `COLORFGBG`."""
+    from . import settings as user_settings
+
     env = os.environ if environ is None else environ
     if no_color_active(color, environ=env):
         return "no_color"
     effective = _theme_mode.get() if mode is None else mode
     if effective in ("dark", "light"):
         return effective
-    env_theme = env.get("NARWHAL_THEME", "").strip().lower()
-    if env_theme in ("dark", "light"):
-        return "light" if env_theme == "light" else "dark"
+    if mode in (None, "auto") and not _theme_explicit.get():
+        env_theme = env.get("NARWHAL_THEME", "").strip().lower()
+        if env_theme in ("dark", "light"):
+            return "light" if env_theme == "light" else "dark"
+        if env_theme != "auto":
+            saved_theme = user_settings.load(env).theme
+            if saved_theme in ("dark", "light"):
+                return "light" if saved_theme == "light" else "dark"
+    else:
+        env_theme = env.get("NARWHAL_THEME", "").strip().lower()
+        if mode is None and _theme_explicit.get():
+            env_theme = "auto"
+        if env_theme in ("dark", "light"):
+            return "light" if env_theme == "light" else "dark"
     colorfgbg = env.get("COLORFGBG", "").strip()
     if colorfgbg:
         for part in reversed(colorfgbg.split(";")):

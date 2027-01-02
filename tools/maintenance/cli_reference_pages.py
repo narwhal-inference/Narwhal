@@ -46,10 +46,12 @@ def command_page(
 
 
 def _list(*rules: str) -> str:
+    """Format `rules` as a Markdown bullet list."""
     return "\n".join(f"- {rule}" for rule in rules)
 
 
 def _table(header: tuple[str, ...], *rows: tuple[str, ...]) -> str:
+    """Format `header` and `rows` as a GitHub Flavored Markdown table."""
     lines = [header, ("---",) * len(header), *rows]
     return "\n".join("| " + " | ".join(cells) + " |" for cells in lines)
 
@@ -385,8 +387,9 @@ PAGES: tuple[Page, ...] = (
             rules=(
                 (
                     "init",
-                    "With no options on an interactive terminal, `init` opens an in-place "
-                    "setup stepper across `local`, `ssh`, and `kubernetes`.\n\n"
+                    "With no options on an interactive terminal, `init` opens the guided "
+                    "`Deploy` setup screen in the Narwhal app across `local`, `ssh`, and "
+                    "`kubernetes`.\n\n"
                     "With `--target ssh`:\n\n"
                     + _list(
                         "`init` needs `--hosts`, `--known-hosts` and `--model`, and rejects "
@@ -755,7 +758,8 @@ PAGES: tuple[Page, ...] = (
                 (
                     "watch",
                     "The target rules of `status` apply. `--interval` and `--timeout` are "
-                    "positive.",
+                    "positive. On an interactive terminal without `--once` or `--format json`, "
+                    "`watch` opens the `Fleet` screen in the Narwhal app.",
                 ),
                 (
                     "explain",
@@ -776,16 +780,17 @@ PAGES: tuple[Page, ...] = (
                     "ask",
                     FLEET_TARGETS.format(name="ask")
                     + " Without `PROMPT` or `--repeat` on an interactive terminal (when "
-                    "`--format` is `text`), `ask` opens an interactive multi-turn chat REPL. "
+                    "`--format` is `text`), `ask` opens the `Ask` chat screen in the Narwhal app. "
                     "Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. "
                     "`--repeat`, `--concurrency`, and `--max-tokens` are positive.",
                 ),
                 (
                     "console",
                     FLEET_TARGETS.format(name="console")
-                    + " `console` opens a tabbed terminal view with Watch, Explain, Logs, "
-                    "Journal, and Ask over one shared connection. `console` rejects `--format "
-                    "json`. `--interval`, `--tail`, `--max-tokens`, and `--timeout` are positive.",
+                    + " `console` opens the `Fleet` screen in the Narwhal app with `Watch`, "
+                    "`Explain`, `Logs`, `Journal`, `Ask`, `Charts`, `Events`, and `Tools` tabs. "
+                    "`console` rejects `--format json`. `--interval`, `--tail`, `--max-tokens`, "
+                    "and `--timeout` are positive.",
                 ),
             ),
         ),
@@ -837,11 +842,15 @@ PAGES: tuple[Page, ...] = (
                 (
                     "ask",
                     "Without `PROMPT` or `--repeat` on an interactive terminal (when `--format` "
-                    "is `text`), `ask` opens an interactive multi-turn chat REPL. "
+                    "is `text`), `ask` opens the `Ask` chat screen in the Narwhal app. "
                     "Non-interactive runs and `--format json` require `PROMPT` or `--repeat`. "
                     "`--repeat`, `--concurrency` and `--max-tokens` are positive.",
                 ),
-                ("watch", "`--interval` is positive."),
+                (
+                    "watch",
+                    "`--interval` is positive. On an interactive terminal without `--once` or "
+                    "`--format json`, `watch` opens the `Fleet` screen in the Narwhal app.",
+                ),
                 (
                     "demo",
                     "`--concurrency`, `--phase-seconds` and `--interval` are positive. `demo` "
@@ -967,8 +976,8 @@ PAGES: tuple[Page, ...] = (
                         "`--html-out` rejects `--compare`, `--find-min-engines` and `--cliff`.",
                         "`--list-cards`, `--no-interactive`, `--format json`, "
                         "`--strategy elastic`, `--find-min-engines`, `--cliff`, `--compare`, "
-                        "`--html-out` and `--fleet-out` run without starting the interactive "
-                        "studio.",
+                        "`--html-out` and `--fleet-out` run without opening the interactive "
+                        "`Measure` screen.",
                     ),
                 ),
             ),
@@ -981,7 +990,8 @@ PAGES: tuple[Page, ...] = (
             (
                 "`narwhal what-if` replays recorded request traces or synthetic workload shapes "
                 "against sample-verified `narwhal.profile-card` files on CPU. In an interactive "
-                "terminal without batch flags, it opens the terminal studio (`WhatIfStudio`). "
+                "terminal without batch flags, it opens the `what-if` form on the `Measure` "
+                "screen in the Narwhal app. "
                 "With `--no-interactive`, `--format json`, or any sweep or export option, it "
                 "prints the evaluation result and exits:",
                 "```bash\n"

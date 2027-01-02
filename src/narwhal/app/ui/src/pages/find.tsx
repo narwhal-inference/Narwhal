@@ -1,23 +1,41 @@
 import {useWindowSize} from 'ink';
 import {useState} from 'react';
 import {extent, Frame, glyph, hints, inside, menu, type Row, s, slice} from '../draw.js';
-import {clamp, type PageProps, type Place, usePress} from '../nav.js';
+import {clamp, type PageProps, type Place, resolveCommandPlace, usePress} from '../nav.js';
 import type {Area, State} from '../protocol.js';
 
 export type Hit = {label: string; note: string; place: Place};
 
 export function search(text: string, state: State, areas: Area[]): Hit[] {
   const all: Hit[] = [
-    ...state.fleets.map((fleet): Hit => ({label: fleet.name, note: `fleet, ${fleet.location}`, place: {page: 'fleet', fleet: fleet.location, name: fleet.name}})),
+    ...state.fleets.map((fleet): Hit => ({
+      label: fleet.name,
+      note: `fleet, ${fleet.location}`,
+      place: {page: 'fleet', fleet: fleet.location, name: fleet.name},
+    })),
     ...areas.map((area): Hit => ({
       label: area.title,
       note: area.note,
-      place: area.id === 'tools' ? {page: 'tools'} : {page: 'area', area: area.id},
+      place: area.place ? resolveCommandPlace(area.place, state) : area.id === 'tools' ? {page: 'tools'} : {page: 'area', area: area.id},
     })),
-    ...areas.flatMap(area => area.commands.map((command): Hit => ({label: command.name, note: command.summary, place: {page: 'area', area: area.id, command: command.name}}))),
-    ...state.fleets.flatMap(fleet => fleet.engines.map((engine): Hit => ({label: `${fleet.name}/${engine.id}`, note: `${engine.role} engine, ${engine.state}`, place: {page: 'fleet', fleet: fleet.location, name: fleet.name, engine: engine.id}}))),
+    ...areas.flatMap(area =>
+      area.commands.map((command): Hit => ({
+        label: command.name,
+        note: command.summary,
+        place: command.place ? resolveCommandPlace(command.place, state, command.name) : {page: 'area', area: area.id, command: command.name},
+      })),
+    ),
+    ...state.fleets.flatMap(fleet =>
+      fleet.engines.map((engine): Hit => ({
+        label: `${fleet.name}/${engine.id}`,
+        note: `${engine.role} engine, ${engine.state}`,
+        place: {page: 'fleet', fleet: fleet.location, name: fleet.name, engine: engine.id},
+      })),
+    ),
+    {label: 'Add a fleet', note: 'on this computer, over SSH, or on Kubernetes', place: {page: 'add'}},
+    {label: 'Settings', note: 'theme, density, time window, and default fleet', place: {page: 'settings'}},
+    {label: 'Keyboard reference', note: 'every key across screens and live views', place: {page: 'help'}},
   ];
-  all.push({label: 'Add a fleet', note: 'on this computer, over SSH, or on Kubernetes', place: {page: 'add'}});
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   const score = (hit: Hit): number => {
     const label = hit.label.toLowerCase();
@@ -57,13 +75,19 @@ export function Find({state, areas, go, back}: PageProps<'find'>) {
   });
   const index = clamp(at, hits.length);
   const {from, size, more} = slice(hits.length, index, inside(rows) - 5);
-  const shown: Row[] = hits.length > 0 ? menu(hits.slice(from, from + size).map(hit => [hit.label, hit.note]), index - from) : [[s('Nothing matches', 'muted')]];
+  const shown: Row[] =
+    hits.length > 0
+      ? menu(hits.slice(from, from + size).map(hit => [hit.label, hit.note]), index - from)
+      : [[s('Nothing matches', 'muted')]];
   return (
     <Frame
       path={['narwhal', 'find']}
       top={[[s(`${glyph.cursor()}/`, 'warn'), s(text || 'fleet, engine, or action', text ? '' : 'muted'), s(text ? glyph.caret() : '')]]}
       body={[...shown, ...(more ? [extent(from, size, hits.length, 'matches')] : [])]}
-      foot={[[s(hits[index] ? `${hits.length} ${hits.length === 1 ? 'match' : 'matches'}` : '', 'muted')], hints([[glyph.up(), 'choose'], ['enter', 'open'], ['esc', 'close']])]}
+      foot={[
+        [s(hits[index] ? `${hits.length} ${hits.length === 1 ? 'match' : 'matches'}` : '', 'muted')],
+        hints([[glyph.up(), 'choose'], ['enter', 'open'], ['esc', 'close']]),
+      ]}
     />
   );
 }

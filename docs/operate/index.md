@@ -99,6 +99,12 @@ The primary drains one engine at a time under `individual` (see [Draining and re
 
     Move a fleet to a new release, and upgrade the Helm chart and its custom resource definition (CRD).
 
+-   [Managing multiple fleets](multiple-fleets.md)
+
+    ---
+
+    Save short fleet names, watch fleets together, and balance requests behind one local HAProxy endpoint.
+
 -   [Collecting diagnostics](diagnostics.md)
 
     ---

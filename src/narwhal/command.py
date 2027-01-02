@@ -111,15 +111,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _main(argv: list[str]) -> int:
     """Parse CLI arguments and dispatch the selected subcommand."""
-    if not argv and not results.json_mode() and sys.stdout.isatty():
+    if not argv and not results.json_mode() and sys.stdin.isatty() and sys.stdout.isatty():
         from .app import host
-        from .terminal.welcome import render_welcome
 
         status = host.open_app()
+        if status is None and host.offer():
+            status = host.open_app()
         if status is None:
-            render_welcome()
-            status = host.open_app() if host.offer() else None
-        return status or 0
+            return host.missing_app_error("narwhal", fallback="narwhal --help")
+        return status
+    if (
+        tuple(argv) == ("deploy", "init")
+        and not results.json_mode()
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+    ):
+        from .app import host
+
+        return host.launch_screen(
+            {"page": "deploy", "section": "setup"},
+            command_name="deploy init",
+            fallback="narwhal deploy init --target local",
+        )
     from . import completion
     from .cli_support import failure
     from .config import cli as config_cli

@@ -544,40 +544,39 @@ def test_cli_strips_theme_and_color_before_or_after_subcommand_preserving_json(c
     assert excinfo.value.code == 2
 
 
-def test_detect_workspace_covers_manifests_and_runs_read_only(tmp_path):
-    from narwhal.terminal import detect_workspace
+def test_app_fleet_discovery_covers_local_and_saved_runs_read_only(tmp_path):
+    from narwhal.app import fleets as app_fleets
+    from narwhal.fleet.names import SavedFleet
 
-    empty = detect_workspace(tmp_path)
-    assert empty.target is None
-    assert empty.summary == "no fleet manifest in current directory"
+    assert app_fleets.every_source(local=lambda: [], load=lambda: {}) == []
 
-    (tmp_path / "fleet.json").write_text(
-        json.dumps({"engines": [{"iid": "e0"}, {"iid": "e1"}]}),
+    local_run = tmp_path / "runs" / "dev"
+    local_run.mkdir(parents=True)
+    (local_run / "instance.json").write_text(
+        json.dumps(
+            {
+                "router_url": "http://127.0.0.1:18000",
+                "served_model_name": "demo-model",
+            }
+        ),
         encoding="utf-8",
     )
-    router_ws = detect_workspace(tmp_path)
-    assert router_ws.target == "router"
-    assert "fleet.json (2 engines)" in router_ws.summary
+    found_local = app_fleets.local_sources([local_run])
+    assert len(found_local) == 1
+    assert found_local[0].target == "local"
+    assert found_local[0].address == "http://127.0.0.1:18000"
 
-    k8s_dir = tmp_path / "k8s"
-    k8s_dir.mkdir()
-    (k8s_dir / "narwhal-fleet.yaml").write_text(
-        "apiVersion: narwhal-inference.com/v1alpha1\nkind: NarwhalFleet\nspec: {}\n",
-        encoding="utf-8",
+    saved_ssh = SavedFleet(
+        target="ssh",
+        fleet=str(tmp_path / "narwhal-fleet.yaml"),
+        directory=str(tmp_path),
     )
-    k8s_ws = detect_workspace(k8s_dir)
-    assert k8s_ws.target == "kubernetes"
-    assert "target: kubernetes" in k8s_ws.summary
-
-    rec_dir = tmp_path / "recorded"
-    (rec_dir / ".narwhal" / "runs" / "prod").mkdir(parents=True)
-    (rec_dir / ".narwhal" / "runs" / "prod" / "run.json").write_text(
-        json.dumps({"target": "ssh", "stages": {}}),
-        encoding="utf-8",
+    found_all = app_fleets.every_source(
+        local=lambda: found_local,
+        load=lambda: {"prod": saved_ssh},
     )
-    rec_ws = detect_workspace(rec_dir)
-    assert rec_ws.target == "ssh"
-    assert ".narwhal/runs/prod (ssh)" in rec_ws.summary
+    assert len(found_all) == 2
+    assert {item.name for item in found_all} == {"dev", "prod"}
 
 
 def test_cli_support_failure_renders_left_gutter_on_interactive_stderr(

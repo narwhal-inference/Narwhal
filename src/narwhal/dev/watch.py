@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-import dataclasses
-import io
 import math
-import os
 import re
 import sys
 import time
@@ -20,7 +17,6 @@ import httpx
 from rich import box
 from rich.cells import cell_len
 from rich.console import Console, ConsoleOptions, Group, OverflowMethod, RenderResult
-from rich.live import Live
 from rich.measure import Measurement
 from rich.panel import Panel
 from rich.progress_bar import ProgressBar
@@ -37,15 +33,7 @@ from ..terminal.console import (
     active_theme,
     chip,
     interactive_console,
-    no_color_active,
     split_pills,
-)
-from ..terminal.keys import (
-    RESIZE_KEY,
-    KeyReader,
-    PosixKeyReader,
-    RawTerminal,
-    paste_text,
 )
 from . import lifecycle
 from .ask import PHASES
@@ -54,7 +42,6 @@ FETCH_TIMEOUT_S = 5.0
 WINDOW_S = 30.0
 WINDOW_CHOICES = (10.0, 30.0, 300.0)
 MAX_WINDOW_S = max(WINDOW_CHOICES)
-KEY_POLL_S = 0.1
 RECENT_SWITCHES = 5
 SLO_WARN_RATIO = 0.85
 SERVED, TOKENS, FAILED, SLO_MET, OFFERED = (
@@ -1953,8 +1940,6 @@ def run(
     out: TextIO | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
-    keys: KeyReader | None = None,
-    interactive: bool | None = None,
 ) -> dict:
     """Show the live view of the fleet in a run directory and return the last frame."""
     if not (math.isfinite(interval) and interval > 0):
@@ -1974,8 +1959,6 @@ def run(
         out=out,
         clock=clock,
         sleep=sleep,
-        keys=keys,
-        interactive=interactive,
     )
 
 
@@ -1999,10 +1982,8 @@ def follow(
     sleep: Callable[[float], None] = time.sleep,
     title: str = "narwhal dev watch",
     source: Callable[[], str] | None = None,
-    keys: KeyReader | None = None,
-    interactive: bool | None = None,
 ) -> dict:
-    """Poll a router, redraw the watch view until stopped, and return the last frame."""
+    """Poll a router, stream plain-text watch frames until stopped, and return the last frame."""
     interval = context.interval
 
     def read() -> Sample:
@@ -2020,21 +2001,6 @@ def follow(
         second = read()
         return view(None if restarted(first, second) else first, second)
     out = out or sys.stdout
-    if out.isatty() or keys is not None:
-        return _live(
-            url,
-            context,
-            interval,
-            frames,
-            fetch,
-            out,
-            clock,
-            sleep,
-            title=title,
-            source=source,
-            keys=keys,
-            interactive=interactive,
-        )
     window: deque[Sample] = deque()
     shown: dict[str, Any] = {"status": "observed", "engines": []}
     drawn = 0
@@ -2058,326 +2024,4 @@ def follow(
                 sleep(interval)
     except KeyboardInterrupt:
         pass
-    return shown
-
-
-def _refresh_console_size(console: Console, out: TextIO) -> None:
-    """Refresh cached Rich `Console` dimensions after a `SIGWINCH` resize signal."""
-    width: int | None = None
-    height: int | None = None
-    if hasattr(out, "fileno"):
-        with contextlib.suppress(OSError, ValueError, io.UnsupportedOperation):
-            term_sz = os.get_terminal_size(out.fileno())
-            width, height = term_sz.columns, term_sz.lines
-    if width is None:
-        cols_env = os.environ.get("COLUMNS", "").strip()
-        if cols_env.isdigit():
-            width = int(cols_env)
-    if height is None:
-        lines_env = os.environ.get("LINES", "").strip()
-        if lines_env.isdigit():
-            height = int(lines_env)
-    console._width = width
-    console._height = height
-
-
-def _apply_key(
-    key: str,
-    state: dict[str, Any],
-) -> bool:
-    """Update UI toggles, filter buffer, or viewport offset for `key`, returning True on quit."""
-    if key == "\x03":
-        return True
-    if key == RESIZE_KEY:
-        return False
-
-    page_size = max(1, int(state.get("visible_engines") or 8))
-    total = max(0, int(state.get("filtered_engines") or 0))
-    max_offset = max(0, total - page_size)
-
-    if key == "UP":
-        state["scroll_offset"] = max(0, int(state.get("scroll_offset") or 0) - 1)
-        return False
-    if key == "DOWN":
-        state["scroll_offset"] = min(max_offset, int(state.get("scroll_offset") or 0) + 1)
-        return False
-    if key == "PAGE_UP":
-        state["scroll_offset"] = max(0, int(state.get("scroll_offset") or 0) - page_size)
-        return False
-    if key == "PAGE_DOWN":
-        state["scroll_offset"] = min(max_offset, int(state.get("scroll_offset") or 0) + page_size)
-        return False
-    if key == "HOME":
-        state["scroll_offset"] = 0
-        return False
-    if key == "END":
-        state["scroll_offset"] = max_offset
-        return False
-
-    if state.get("filter_active"):
-        pasted = paste_text(key)
-        if pasted is not None:
-            cleaned = "".join(ch for ch in pasted if ch.isprintable() and ch not in "\r\n\t")
-            state["filter_query"] = str(state.get("filter_query") or "") + cleaned
-            state["scroll_offset"] = 0
-            return False
-        if key == "ESC":
-            state["filter_query"] = ""
-            state["filter_active"] = False
-            state["scroll_offset"] = 0
-            return False
-        if key == "ENTER":
-            state["filter_active"] = False
-            return False
-        if key == "BACKSPACE":
-            current = str(state.get("filter_query") or "")
-            if current:
-                state["filter_query"] = current[:-1]
-                state["scroll_offset"] = 0
-            else:
-                state["filter_active"] = False
-            return False
-        if len(key) == 1 and key.isprintable():
-            state["filter_query"] = str(state.get("filter_query") or "") + key
-            state["scroll_offset"] = 0
-        return False
-
-    if key == "q":
-        return True
-    if key == "?":
-        state["show_help"] = not bool(state.get("show_help"))
-    elif key == "/":
-        state["filter_active"] = True
-        state["filter_query"] = ""
-        state["scroll_offset"] = 0
-    elif key == "ESC":
-        if state.get("filter_query"):
-            state["filter_query"] = ""
-            state["scroll_offset"] = 0
-        elif state.get("show_help"):
-            state["show_help"] = False
-    elif key == "w":
-        state["window_index"] = (state["window_index"] + 1) % len(WINDOW_CHOICES)
-    elif key == "c":
-        state["show_controller"] = not state["show_controller"]
-    elif key == "e":
-        state["show_engine_detail"] = not state["show_engine_detail"]
-    elif key in ("p", " "):
-        state["paused"] = not state["paused"]
-    return False
-
-
-def _live(
-    url: str,
-    context: Context,
-    interval: float,
-    frames: int | None,
-    fetch: Fetch,
-    out: TextIO,
-    clock: Callable[[], float],
-    sleep: Callable[[float], None],
-    *,
-    stop: Callable[[], bool] | None = None,
-    note: Callable[[], str | None] | None = None,
-    workload: Callable[[], dict[str, Any] | None] | None = None,
-    title: str | None = None,
-    source: Callable[[], str] | None = None,
-    keys: KeyReader | None = None,
-    interactive: bool | None = None,
-) -> dict:
-    """Run the full-screen Rich watch loop and return the last observed frame."""
-    name = title or "narwhal dev watch"
-    title = title or ("narwhal dev demo" if (note or workload) else "narwhal dev watch")
-    use_keys = keys is not None or (
-        interactive is not False
-        and note is None
-        and workload is None
-        and sys.stdin.isatty()
-        and out.isatty()
-    )
-    retention_s = MAX_WINDOW_S if use_keys else WINDOW_S
-    ui: dict[str, Any] = {
-        "window_index": WINDOW_CHOICES.index(WINDOW_S),
-        "show_controller": False,
-        "show_engine_detail": False,
-        "show_help": False,
-        "paused": False,
-        "filter_active": False,
-        "filter_query": "",
-        "scroll_offset": 0,
-        "visible_engines": 8,
-        "filtered_engines": 0,
-    }
-    window: deque[Sample] = deque()
-    history: deque[dict[str, Any]] = deque(maxlen=TREND_FRAMES - 1)
-    shown: dict[str, Any] = {"status": "observed", "engines": []}
-    roles: dict[str, str | None] = {}
-    seen: deque[float] = deque(maxlen=RECENT_SWITCHES)
-    counted: int | None = None
-    switched: set[str] = set()
-    ages: list[float | None] = []
-    current_router = context.router
-    drawn = 0
-    muted = no_color_active()
-    console = Console(
-        file=out,
-        force_terminal=True,
-        no_color=muted,
-        color_system=None if muted else "auto",
-    )
-
-    def render_current(line: str | None, current_workload: dict[str, Any] | None) -> None:
-        """Render the current watch `Panel` fitted to `console.height` and refresh `live`."""
-        reached = dataclasses.replace(context, router=current_router)
-        active_window_s = WINDOW_CHOICES[ui["window_index"]]
-        frame = panel(
-            shown,
-            reached,
-            list(history),
-            switched,
-            ages,
-            True,
-            line,
-            title,
-            show_controller=ui["show_controller"],
-            show_engine_detail=ui["show_engine_detail"],
-            show_help=ui["show_help"],
-            paused=ui["paused"],
-            active_window_s=active_window_s,
-            interactive=use_keys,
-            filter_query=ui["filter_query"],
-            filter_active=ui["filter_active"],
-            scroll_offset=ui["scroll_offset"],
-            max_height=console.height,
-            workload=current_workload,
-            no_color=muted,
-        )
-        live.update(frame, refresh=True)
-        if isinstance(frame, _WatchPanel):
-            ui["visible_engines"] = frame.visible_engines
-            ui["filtered_engines"] = frame.filtered_engines
-            ui["scroll_offset"] = frame.scroll_offset
-
-    raw_ctx = RawTerminal(sys.stdin) if (use_keys and keys is None) else None
-    active_keys: KeyReader | None = (
-        keys if keys is not None else (PosixKeyReader(sys.stdin) if use_keys else None)
-    )
-    if raw_ctx is not None:
-        raw_ctx.__enter__()
-    try:
-        with Live(console=console, screen=True, auto_refresh=False) as live:
-            try:
-                while (frames is None or drawn < frames) and not (stop and stop()):
-                    line = note() if note else None
-                    current_workload = workload() if workload else None
-                    active_window_s = WINDOW_CHOICES[ui["window_index"]]
-                    if ui["paused"] and window:
-                        shown = view(_baseline(window, window[-1], active_window_s), window[-1])
-                        render_current(line, current_workload)
-                    else:
-                        try:
-                            at = clock()
-                            state, metrics = fetch(url)
-                            scraped = getattr(getattr(fetch, "__self__", None), "sample_at", None)
-                            if scraped is not None:
-                                at = float(scraped)
-                            sample = parse(at, state, metrics, source() if source else url)
-                            current_router = sample.router
-                            if window and restarted(window[-1], sample):
-                                window.clear()
-                                history.clear()
-                                seen.clear()
-                                counted = None
-                                shown = {"status": "observed", "engines": []}
-                            window.append(sample)
-                            while len(window) > 2 and sample.at - window[0].at > retention_s:
-                                window.popleft()
-                            if shown.get("engines"):
-                                history.append(shown)
-                            shown = view(_baseline(window, sample, active_window_s), sample)
-                            now = {engine["iid"]: engine["role"] for engine in shown["engines"]}
-                            switched = {
-                                iid for iid, role in now.items() if roles.get(iid, role) != role
-                            }
-                            roles = now
-                            total = shown["role_switches"]
-                            if counted is not None and total > counted:
-                                seen.extend([sample.at] * min(total - counted, RECENT_SWITCHES))
-                            counted = total
-                            recent = len(shown["recent_switches"])
-                            known = (
-                                [sample.at - stamp for stamp in list(seen)[-recent:]]
-                                if recent
-                                else []
-                            )
-                            ages = [None] * (recent - len(known)) + list(known)
-                            render_current(line, current_workload)
-                        except (
-                            httpx.HTTPError,
-                            ValueError,
-                            KeyError,
-                            TypeError,
-                            AttributeError,
-                        ) as exc:
-                            err_style = "" if muted else "red"
-                            live.update(
-                                Panel(
-                                    Text(f"router unreachable: {exc}", style=err_style),
-                                    title=f"{name}  {source() if source else url}",
-                                    border_style=err_style,
-                                ),
-                                refresh=True,
-                            )
-                    drawn += 1
-                    if frames is not None and drawn >= frames:
-                        break
-                    if active_keys is None:
-                        sleep(interval)
-                    elif keys is not None:
-                        eof_exit = False
-                        while True:
-                            pressed = active_keys.read_key(0.0)
-                            if getattr(active_keys, "eof", False):
-                                eof_exit = True
-                                break
-                            if pressed == RESIZE_KEY:
-                                _refresh_console_size(console, out)
-                                render_current(line, current_workload)
-                                continue
-                            break
-                        if eof_exit or (pressed is not None and _apply_key(pressed, ui)):
-                            break
-                    else:
-                        remaining = interval
-                        quit_requested = False
-                        while remaining > 0:
-                            slice_s = min(KEY_POLL_S, remaining)
-                            t0 = time.monotonic()
-                            pressed = active_keys.read_key(slice_s)
-                            if getattr(active_keys, "eof", False):
-                                quit_requested = True
-                                break
-                            elapsed_s = max(0.001, time.monotonic() - t0)
-                            if pressed is not None:
-                                if pressed == RESIZE_KEY:
-                                    _refresh_console_size(console, out)
-                                elif _apply_key(pressed, ui):
-                                    quit_requested = True
-                                    break
-                                if window:
-                                    shown = view(
-                                        _baseline(
-                                            window, window[-1], WINDOW_CHOICES[ui["window_index"]]
-                                        ),
-                                        window[-1],
-                                    )
-                                    render_current(line, current_workload)
-                            remaining -= elapsed_s
-                        if quit_requested:
-                            break
-            except KeyboardInterrupt:
-                pass
-    finally:
-        if raw_ctx is not None:
-            raw_ctx.__exit__(None, None, None)
     return shown

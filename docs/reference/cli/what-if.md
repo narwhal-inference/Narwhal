@@ -5,7 +5,7 @@ description: "Options, types, defaults, and validation rules for narwhal what-if
 
 # `narwhal what-if`
 
-`narwhal what-if` replays recorded request traces or synthetic workload shapes against sample-verified `narwhal.profile-card` files on CPU. In an interactive terminal without batch flags, it opens the terminal studio (`WhatIfStudio`). With `--no-interactive`, `--format json`, or any sweep or export option, it prints the evaluation result and exits:
+`narwhal what-if` replays recorded request traces or synthetic workload shapes against sample-verified `narwhal.profile-card` files on CPU. In an interactive terminal without batch flags, it opens the `what-if` form on the `Measure` screen in the Narwhal app. With `--no-interactive`, `--format json`, or any sweep or export option, it prints the evaluation result and exits:
 
 ```bash
 narwhal what-if \
@@ -60,7 +60,7 @@ narwhal what-if [-h] [--format {text,json}] [--card CARD] [--list-cards] [--trac
 | `--html-out` | path | | Output path for a self-contained offline HTML report with inline SVG charts. |
 | `--fleet-out` | path | | Output path for a schema-validated NarwhalFleet YAML manifest for the winning strategy. |
 | `--target` | `kubernetes` or `ssh` | `kubernetes` | Deployment target for `--fleet-out`. |
-| `--no-interactive` | flag | | Run headless without launching the interactive terminal studio. |
+| `--no-interactive` | flag | | Run headless without opening the interactive Narwhal app screen. |
 
 `--trace-format` is one of `auto`, `journal`, `block-trace`, `usage-jsonl`, `azure-csv` and `burst-csv`.
 
@@ -72,4 +72,4 @@ narwhal what-if [-h] [--format {text,json}] [--card CARD] [--list-cards] [--trac
 - `--compare`, `--find-min-engines` and `--cliff` exclude each other.
 - With `--strategy elastic`, `--min-engines` cannot exceed `--engines` and `--max-engines` must be at least `--engines`. `--strategy elastic` rejects `--compare`, `--find-min-engines`, and `--cliff`.
 - `--fleet-out` must not exist and rejects `--compare` and `--cliff`. `--html-out` rejects `--compare`, `--find-min-engines` and `--cliff`.
-- `--list-cards`, `--no-interactive`, `--format json`, `--strategy elastic`, `--find-min-engines`, `--cliff`, `--compare`, `--html-out` and `--fleet-out` run without starting the interactive studio.
+- `--list-cards`, `--no-interactive`, `--format json`, `--strategy elastic`, `--find-min-engines`, `--cliff`, `--compare`, `--html-out` and `--fleet-out` run without opening the interactive `Measure` screen.

@@ -6,9 +6,47 @@ export const PROTOCOL = 1;
 export type Style = {color?: string; backgroundColor?: string; bold?: boolean; dimColor?: boolean; underline?: boolean};
 export type Segment = [text: string, token: string];
 export type Look = {theme?: string; tokens: Record<string, Style>; emblem: Segment[][]; splash: Segment[][]; hero?: Segment[][]; ascii: boolean; muted: boolean};
-export type Command = {name: string; summary: string; runs: boolean; changes: boolean};
-export type Area = {id: string; title: string; note: string; commands: Command[]};
-export type Hello = {type: 'hello'; protocol: number; version: string; look: Look};
+export type Command = {name: string; summary: string; runs: boolean; changes: boolean; place?: Record<string, unknown>};
+export type Area = {id: string; title: string; note: string; place?: Record<string, unknown>; commands: Command[]};
+
+export type SettingsValues = {
+  theme: 'auto' | 'dark' | 'light';
+  density: 'auto' | 'comfortable' | 'compact';
+  window_s: number;
+  default_fleet: string;
+};
+export type SettingsState = {
+  path: string;
+  saved: SettingsValues;
+  effective: SettingsValues;
+  overrides: Record<string, string>;
+};
+export type TemplateInfo = {name: string; model: string; engines: number; direct: boolean};
+export type CardInfo = {slug: string; label: string; note: string};
+export type AppDefaults = {
+  default_template: string;
+  served_name: string;
+  engine_count: number;
+  port_base: number;
+  start_note: string;
+  templates: TemplateInfo[];
+  backends: string[];
+  default_backend: string;
+  cards: CardInfo[];
+  workspace_cards: string[];
+  workspace_fleets: string[];
+  workspace_traces: string[];
+};
+
+export type Hello = {
+  type: 'hello';
+  protocol: number;
+  version: string;
+  look: Look;
+  settings?: SettingsState;
+  defaults?: AppDefaults;
+  initial?: Record<string, unknown>;
+};
 export type Areas = {type: 'areas'; areas: Area[]};
 export type Series = (number | null)[];
 export type Engine = {id: string; role: string; requests: number; state: string; roles: string; states: string};
@@ -74,7 +112,145 @@ export type ToolResult = {
   data: Record<string, unknown>;
   tunnels: TunnelItem[];
 };
-export type Incoming = Hello | Areas | State | Ran | View | Saved | Acted | ToolResult;
+export type DeployStage = {stage: string; state: string; detail: string};
+export type DeployResult = {
+  type: 'deploy_result';
+  op: string;
+  ok: boolean;
+  summary: string;
+  error: string;
+  rows: Segment[][];
+  data: Record<string, unknown>;
+};
+export type DeployProgress = {
+  type: 'deploy_progress';
+  running: boolean;
+  ok: boolean;
+  target: string;
+  run: string;
+  fleet_name?: string;
+  router?: string;
+  stages: DeployStage[];
+  current_stage: string;
+  failed_stage: string;
+  failure_cause: string;
+  stage_log: string[];
+  can_resume: boolean;
+  summary: string;
+};
+export type AskChunk = {type: 'ask_chunk'; turn_id: string; kind: 'text' | 'reasoning'; text: string};
+export type AskDone = {
+  type: 'ask_done';
+  turn_id: string;
+  cancelled: boolean;
+  error: string;
+  reply: string;
+  reasoning: string;
+  engines: {prefill: string | null; decode: string | null};
+  ttft_s: number | null;
+  tokens_per_second: number | null;
+  output_tokens: number | null;
+  reasoning_tokens: number | null;
+  reasoning_seconds: number | null;
+  cache_share: string | null;
+  model: string | null;
+  router: string;
+  fleet?: string | null;
+};
+export type DemoStatus = {
+  type: 'demo_status';
+  running: boolean;
+  note: string;
+  requests: number;
+  failed: number;
+  error: string;
+};
+export type JournalFailure = {phase: string; iid: string; reason: string};
+export type JournalRequestItem = {
+  rid: string;
+  terminal: string;
+  prefill_iid: string;
+  decode_iid: string;
+  prefill_role: string;
+  single_leg: boolean;
+  lending: boolean;
+  retried: boolean;
+  attempts: number;
+  input_len: number;
+  output_len: number | null;
+  cached_tokens: number;
+  ttft_s: number | null;
+  tpot_s: number | null;
+  duration_s: number | null;
+  timings: Record<string, number>;
+  attempt_failures: JournalFailure[];
+  error: string;
+};
+export type RouterFiguresFallback = {
+  reachable: boolean;
+  address: string;
+  target: string;
+  model: string | null;
+  served: number;
+  failed: number;
+  unserved: number;
+  attainment: number | null;
+  switches: number;
+  window_s: number | null;
+  ttft_p50: number | null;
+  ttft_p95: number | null;
+  tpot_p50: number | null;
+  tpot_p95: number | null;
+  requests_per_second: number | null;
+  output_tokens_per_second: number | null;
+};
+export type JournalResult = {
+  type: 'journal_result';
+  fleet: string;
+  mode: 'file' | 'remote' | 'empty';
+  filter: string;
+  slow_ms: number;
+  notice: string;
+  remote_host?: string;
+  files: string[];
+  summary: Record<string, unknown> | null;
+  requests: JournalRequestItem[];
+  router_figures: RouterFiguresFallback | null;
+};
+export type JobItem = {
+  id: string;
+  form: string;
+  command: string;
+  state: 'running' | 'done' | 'failed' | 'cancelled';
+  status: string;
+  exit_code: number | null;
+  elapsed_s: number;
+  summary: string;
+  error: string;
+  rows: Segment[][];
+  data: Record<string, unknown>;
+};
+export type JobState = {type: 'job_state'; jobs: JobItem[]; latest?: JobItem; error?: string};
+export type SettingsUpdated = {type: 'settings'; settings: SettingsState; look: Look; error: string};
+
+export type Incoming =
+  | Hello
+  | Areas
+  | State
+  | Ran
+  | View
+  | Saved
+  | Acted
+  | ToolResult
+  | DeployResult
+  | DeployProgress
+  | AskChunk
+  | AskDone
+  | DemoStatus
+  | JournalResult
+  | JobState
+  | SettingsUpdated;
+
 export type Outgoing =
   | {type: 'ready'}
   | {type: 'run'; name: string; fleet?: string}
@@ -82,7 +258,18 @@ export type Outgoing =
   | {type: 'save'; name: string; location: string}
   | {type: 'act'; action: string; fleet: string; engine: string; entry?: string; allow_outage?: boolean}
   | {type: 'tool'; tool: string; params: Record<string, unknown>; fleet?: string}
-  | {type: 'shell'; params: Record<string, unknown>; fleet?: string};
+  | {type: 'shell'; params: Record<string, unknown>; fleet?: string}
+  | {type: 'deploy'; op: string; params: Record<string, unknown>}
+  | {type: 'deploy_run'; params: Record<string, unknown>}
+  | {type: 'ask_send'; turn_id: string; fleet: string; messages: {role: string; content: string}[]; max_tokens: number}
+  | {type: 'ask_cancel'; turn_id: string}
+  | {type: 'demo_start'; fleet: string; phase_seconds: number; concurrency: number}
+  | {type: 'demo_stop'}
+  | {type: 'journal_query'; fleet: string; filter: string; slow_ms?: number; journal?: string}
+  | {type: 'job_start'; form: string; params: Record<string, unknown>; fleet?: string}
+  | {type: 'job_cancel'; id: string}
+  | {type: 'settings_save'; params: Record<string, unknown>};
+
 export type Link = {listen(handler: (message: Incoming) => void, closed: () => void): void; send(message: Outgoing): void};
 
 export function pipes(reads: number, writes: number): Link {

@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -86,6 +86,7 @@ class RouterLine:
         self._client = httpx.Client(timeout=watch.FETCH_TIMEOUT_S, trust_env=False)
 
     def _get(self, path: str) -> httpx.Response:
+        """Send an authenticated GET request, rotating past rejected fallback tokens."""
         if not self._tokens:
             raise Trouble("no token", "the fleet has no router token")
         while True:
@@ -110,6 +111,7 @@ def connect(source: Source) -> Line:
 
 
 def _trouble(error: Exception) -> tuple[str, str]:
+    """Classify a connection or parsing error into a `(trouble_label, detail)` pair."""
     if isinstance(error, Trouble):
         return error.label, str(error)
     if isinstance(error, httpx.HTTPError | OSError):
@@ -118,6 +120,7 @@ def _trouble(error: Exception) -> tuple[str, str]:
 
 
 def _finite(value: Any) -> Any:
+    """Replace non-finite float values in nested dicts and lists with None."""
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, dict):
@@ -128,6 +131,7 @@ def _finite(value: Any) -> Any:
 
 
 def _tokens(root: Path) -> tuple[str, ...]:
+    """Collect valid router control tokens from `root/router-token` and `os.environ`."""
     found = []
     path = root / "router-token"
     if path.is_file():
@@ -137,6 +141,7 @@ def _tokens(root: Path) -> tuple[str, ...]:
 
 
 def _names(roots: Iterable[Path]) -> dict[Path, str]:
+    """Assign a unique short display name to each local run directory."""
     names = {root: [root.name, f"{root.parent.parent.name}/{root.name}"] for root in roots}
     counted = Counter(name for both in names.values() for name in both)
     return {
@@ -145,7 +150,99 @@ def _names(roots: Iterable[Path]) -> dict[Path, str]:
     }
 
 
+def source_for_local_run(root: Path, name: str | None = None) -> Source:
+    """Construct a `Source` for an explicit local run directory."""
+    resolved = root.expanduser().resolve()
+    return _local(resolved, name or resolved.name)
+
+
+def source_for_fleet_args(args: Any) -> Source:
+    """Construct a `Source` matching parsed `narwhal fleet` target arguments."""
+    from ..fleet import remote as remote_mod
+
+    raw_target = getattr(args, "target", None)
+    run_arg = getattr(args, "run", None)
+    fleet_arg = getattr(args, "fleet", None)
+    namespace_arg = getattr(args, "namespace", None)
+    routers_arg = list(getattr(args, "router", None) or ())
+
+    if routers_arg:
+        first_url = str(routers_arg[0]).rstrip("/")
+        tok = os.environ.get(ROUTER_TOKEN_ENV, "").strip()
+        toks = (tok,) if tok and token_problem(tok) is None else ()
+        reach_flags = tuple(part for r in routers_arg for part in ("--router", str(r)))
+        return Source(
+            first_url.split("://", 1)[-1],
+            first_url,
+            first_url,
+            toks,
+            command=f"narwhal fleet watch {' '.join(shlex.quote(p) for p in reach_flags)}",
+            target="ssh",
+            reach=("--target", "ssh", *reach_flags),
+        )
+    target = str(raw_target or "local")
+    if target == "local" and (remote_loc := remote_mod.parse_remote_local(run_arg)):
+        host_name, remote_dir = remote_loc
+        location = f"{host_name}:{remote_dir}"
+        saved = SavedFleet(target="local", host=host_name, run=remote_dir)
+        command = f"ssh {shlex.quote(host_name)} narwhal dev watch --run {shlex.quote(remote_dir)}"
+        return Source(
+            host_name.split("@")[-1],
+            location,
+            "",
+            (),
+            command=command,
+            target=host_name,
+            saved=saved,
+        )
+    if target == "local":
+        root = Path(run_arg or "runs/dev").expanduser().resolve()
+        return _local(root, root.name)
+    if target == "kubernetes":
+        fleet_str = str(Path(fleet_arg).resolve()) if fleet_arg is not None else ""
+        ns = str(namespace_arg or "narwhal")
+        location = fleet_str or f"kubernetes:{ns}"
+        saved = SavedFleet(
+            target="kubernetes",
+            fleet=fleet_str,
+            namespace=ns,
+            directory=str(Path(fleet_arg).resolve().parent) if fleet_arg is not None else "",
+        )
+        reach = (
+            ("--target", "kubernetes", "--fleet", fleet_str)
+            if fleet_str
+            else ("--target", "kubernetes", "--namespace", ns)
+        )
+        return Source(
+            ns,
+            location,
+            "",
+            (),
+            command=f"narwhal fleet watch --target kubernetes --namespace {shlex.quote(ns)}",
+            target="kubernetes",
+            reach=reach,
+            saved=saved,
+        )
+    fleet_path = Path(fleet_arg or "narwhal-fleet.yaml").expanduser().resolve()
+    saved_ssh = SavedFleet(
+        target="ssh",
+        fleet=str(fleet_path),
+        directory=str(fleet_path.parent),
+    )
+    return Source(
+        fleet_path.parent.name or "ssh",
+        str(fleet_path),
+        "",
+        (),
+        command=f"narwhal fleet watch --fleet {shlex.quote(str(fleet_path))}",
+        target="ssh",
+        reach=("--target", "ssh", "--fleet", str(fleet_path)),
+        saved=saved_ssh,
+    )
+
+
 def _local(root: Path, name: str) -> Source:
+    """Build a `Source` from the instance and template metadata in local run `root`."""
     command = f"narwhal dev watch --run {shlex.quote(str(root))}"
     try:
         config = lifecycle.read(root / "instance.json")
@@ -174,6 +271,7 @@ def local_sources(roots: Iterable[Path] | None = None) -> list[Source]:
 
 
 def _saved(name: str, saved: SavedFleet) -> Source:
+    """Build a `Source` for a saved named fleet that is not running locally."""
     if saved.target == "local" and not saved.host:
         made = _local(Path(saved.run), name)
         return replace(made, problem="the fleet is stopped", trouble="stopped")
@@ -213,12 +311,14 @@ def every_source(
 
 
 def _step(times: list[float]) -> float:
+    """Estimate the median polling interval in seconds from recent sample timestamps."""
     if len(times) < SETTLED_SAMPLES:
         return INTERVAL_S
     return round(statistics.median(b - a for a, b in itertools.pairwise(times)), 2)
 
 
 def _slim(sample: watch.Sample) -> watch.Sample:
+    """Strip large state fields from an older rolling-window sample to bound memory."""
     kept: dict[str, Any] = {
         k: sample.state[k] for k in ("journal_run", "started_at") if k in sample.state
     }
@@ -234,9 +334,11 @@ class Tracker:
         *,
         connect: Callable[[Source], Line] = connect,
         clock: Callable[[], float] = time.monotonic,
+        window_s: float = watch.WINDOW_S,
     ) -> None:
         self.source = source
         self._connect, self._clock = connect, clock
+        self._window_s = float(window_s)
         self._line: Line | None = None
         self._poll_lock = threading.Lock()
         self._lock = threading.Lock()
@@ -268,7 +370,12 @@ class Tracker:
             extra = tuple(str(one) for one in self._about.get("secrets", ()) if one)
         return tuple(dict.fromkeys((*self.source.tokens, *extra)))
 
+    def secrets(self) -> tuple[str, ...]:
+        """Known router and connection secrets for this fleet."""
+        return self.tokens
+
     def _redactor(self) -> Redactor:
+        """Build a `Redactor` seeded with the fleet's router and connection secrets."""
         return Redactor(self.tokens)
 
     def poll(self) -> bool:
@@ -364,15 +471,28 @@ class Tracker:
             rows = [[(str(error) or type(error).__name__, "bad")]]
         return [[(secrets.text(text), token) for text, token in row] for row in rows]
 
+    def set_window(self, window_s: float) -> None:
+        """Update the rolling metric window in seconds and recompute the active view."""
+        with self._lock:
+            self._window_s = float(window_s)
+            if self._window:
+                latest = self._window[-1]
+                self._shown = _finite(
+                    watch.view(watch._baseline(self._window, latest, self._window_s), latest)
+                )
+
     def _record(self, sample: watch.Sample) -> None:
+        """Append `sample` to the rolling window and update frames, marks, and events."""
+        with self._lock:
+            active_window_s = self._window_s
         fresh = bool(self._window) and watch.restarted(self._window[-1], sample)
         window = deque([] if fresh else self._window)
         if window:
             window[-1] = _slim(window[-1])
         window.append(sample)
-        while len(window) > 2 and sample.at - window[0].at > watch.WINDOW_S:
+        while len(window) > 2 and sample.at - window[0].at > active_window_s:
             window.popleft()
-        shown = _finite(watch.view(watch._baseline(window, sample, watch.WINDOW_S), sample))
+        shown = _finite(watch.view(watch._baseline(window, sample, active_window_s), sample))
         total = shown["role_switches"]
         marks = {
             e["iid"]: ROLE_MARKS.get(e["role"] or "", "-") + STATE_MARKS.get(e["state"], "-")
@@ -545,6 +665,7 @@ class Tracker:
 
     @staticmethod
     def _engine(engine: dict[str, Any], marks: list[dict[str, str]]) -> dict[str, Any]:
+        """Format one engine's role, request count, state, and compact history strip."""
         seen = [frame.get(engine["iid"], "  ") for frame in marks]
         return {
             "id": str(engine["iid"]),
@@ -557,6 +678,7 @@ class Tracker:
 
 
 def _end_children() -> None:
+    """Send `SIGTERM` to any direct `ssh` child processes spawned by this host."""
     with contextlib.suppress(OSError, ValueError):
         found = subprocess.run(
             ["pgrep", "-x", "-P", str(os.getpid()), "ssh"],
@@ -580,9 +702,13 @@ class Board:
         interval_s: float = INTERVAL_S,
         discover_s: float = DISCOVER_S,
         clock: Callable[[], float] = time.monotonic,
+        window_s: float = watch.WINDOW_S,
+        extra_sources: Sequence[Source] = (),
     ) -> None:
         self._discover, self._connect, self._clock = discover, connect, clock
         self._interval_s, self._discover_s = interval_s, discover_s
+        self._window_s = float(window_s)
+        self._extra_sources = tuple(extra_sources)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._trackers: dict[str, tuple[Tracker, threading.Event]] = {}
@@ -608,9 +734,18 @@ class Board:
             _end_children()
 
     def _find(self) -> None:
+        """Periodically refresh discovered fleet sources until `stop` is called."""
         while not self._stop.is_set():
             self.refresh()
             self._stop.wait(self._discover_s)
+
+    def set_window(self, window_s: float) -> None:
+        """Update the rolling metric window in seconds on all active trackers."""
+        with self._lock:
+            self._window_s = float(window_s)
+            trackers = [tracker for tracker, _ in self._trackers.values()]
+        for tracker in trackers:
+            tracker.set_window(window_s)
 
     def refresh(self) -> None:
         """Reconcile active fleet trackers against newly discovered fleet sources."""
@@ -623,6 +758,8 @@ class Board:
             self._problem = str(error) or type(error).__name__
             return
         sources = {source.location: source for source in listed}
+        for extra in self._extra_sources:
+            sources.setdefault(extra.location, extra)
         self._problem = problem
         with self._lock:
             for location in [k for k in self._trackers if k not in sources]:
@@ -637,7 +774,8 @@ class Board:
         self.found.set()
 
     def _track(self, source: Source) -> tuple[Tracker, threading.Event]:
-        tracker = Tracker(source, connect=self._connect, clock=self._clock)
+        """Create a `Tracker` and start its background polling thread when reachable."""
+        tracker = Tracker(source, connect=self._connect, clock=self._clock, window_s=self._window_s)
         gone = threading.Event()
         if not source.problem:
             thread = threading.Thread(
@@ -648,6 +786,7 @@ class Board:
         return tracker, gone
 
     def _follow(self, tracker: Tracker, gone: threading.Event) -> None:
+        """Poll `tracker` on schedule until `gone` is signaled, then close its line."""
         with contextlib.closing(tracker):
             due = time.monotonic()
             while not gone.is_set():

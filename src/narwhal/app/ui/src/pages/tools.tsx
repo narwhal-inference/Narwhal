@@ -1,12 +1,29 @@
 import {useWindowSize} from 'ink';
-import {useReducer} from 'react';
+import {useEffect, useReducer} from 'react';
 import {across, bodyRoom, extent, Frame, glyph, hints, type Row, s, wrap} from '../draw.js';
 import {clamp, isCompact, type PageProps, usePress} from '../nav.js';
 import {type ToolResult} from '../protocol.js';
 
-const SECTIONS = ['Files', 'Monitor', 'Tunnels', 'Shell', 'Bundle'] as const;
+const SECTIONS = ['Files', 'Monitor', 'Tunnels', 'Shell', 'Bundle', 'Completion'] as const;
 const K8S_NAMESPACE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-type Section = 0 | 1 | 2 | 3 | 4;
+type Section = 0 | 1 | 2 | 3 | 4 | 5;
+
+const SECTION_INDEX: Record<string, Section> = {
+  files: 0,
+  monitor: 1,
+  tunnels: 2,
+  shell: 3,
+  bundle: 4,
+  completion: 5,
+};
+
+const COMPLETION_CHOICES: [value: string, note: string][] = [
+  ['bash', 'print Bash completion script'],
+  ['zsh', 'print Zsh completion script'],
+  ['fish', 'print Fish completion script'],
+  ['powershell', 'print PowerShell completion script'],
+  ['install', 'detect your login shell and write completion under your profile'],
+];
 
 type ToolsMemory = {
   section: Section;
@@ -21,6 +38,7 @@ type ToolsMemory = {
   comparePath: string;
   monitorFleet: string;
   monitorRouter: string;
+  targetsOut: string;
   tunnelHost: string;
   tunnelFleet: string;
   tunnelSpec: string;
@@ -32,11 +50,13 @@ type ToolsMemory = {
   bundleOut: string;
   bundleRun: string;
   bundleIncludeRequests: boolean;
+  completionShell: string;
 };
 
 type Item =
   | {kind: 'field'; key: keyof ToolsMemory; label: string; help: string}
   | {kind: 'toggle'; key: 'bundleIncludeRequests'; label: string; help: string}
+  | {kind: 'choice'; key: 'completionShell'; label: string; choices: [string, string][]}
   | {kind: 'action'; id: string; label: string; note: string};
 
 function sectionTabs(active: Section): Row {
@@ -82,6 +102,7 @@ export function Tools(props: PageProps<'tools'>) {
     comparePath: '',
     monitorFleet: activeFleet ? activeFleet.name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-') : 'default',
     monitorRouter: activeFleet?.address || 'http://127.0.0.1:8000',
+    targetsOut: 'runs/observability/mounts/prometheus/targets',
     tunnelHost: defaultHost,
     tunnelFleet: defaultFile,
     tunnelSpec: 'router',
@@ -93,7 +114,17 @@ export function Tools(props: PageProps<'tools'>) {
     bundleOut: './narwhal-bundle',
     bundleRun: defaultRun,
     bundleIncludeRequests: false,
+    completionShell: 'bash',
   } satisfies ToolsMemory) as ToolsMemory;
+
+  useEffect(() => {
+    if (place.section && SECTION_INDEX[place.section] !== undefined) {
+      held.section = SECTION_INDEX[place.section]!;
+      held.cursor = 0;
+      held.scroll = 0;
+      redraw();
+    }
+  }, [place.section]);
 
   const bundleSig = JSON.stringify([
     held.bundleRouter,
@@ -127,6 +158,8 @@ export function Tools(props: PageProps<'tools'>) {
         {kind: 'action', id: 'observe_status', label: 'Check status', note: 'inspect stack state and Grafana URL'},
         {kind: 'action', id: 'observe_up', label: 'Start stack (observe up)', note: 'start Prometheus and Grafana'},
         {kind: 'action', id: 'observe_down', label: 'Stop stack (observe down)', note: 'stop and remove monitoring containers'},
+        {kind: 'field', key: 'targetsOut', label: 'targets dir', help: 'Prometheus file_sd output directory for observe targets'},
+        {kind: 'action', id: 'observe_targets', label: 'Write discovery targets (observe targets)', note: 'write router scrape targets JSON file'},
       ];
     }
     if (sec === 2) {
@@ -155,13 +188,19 @@ export function Tools(props: PageProps<'tools'>) {
         {kind: 'action', id: 'open_shell', label: 'Open interactive host shell', note: 'suspends app TTY and returns here on exit'},
       ];
     }
+    if (sec === 4) {
+      return [
+        {kind: 'field', key: 'bundleRouter', label: 'router URL', help: 'router HTTP URL for /health, /narwhal/state, and /metrics'},
+        {kind: 'field', key: 'bundleOut', label: 'output dir', help: 'new directory path to create on confirmation'},
+        {kind: 'field', key: 'bundleRun', label: 'run dir', help: 'optional local run directory whose logs and artifacts to include'},
+        {kind: 'toggle', key: 'bundleIncludeRequests', label: 'requests', help: 'include prompts and request journal files'},
+        {kind: 'action', id: 'bundle_preview', label: 'Preview support bundle', note: 'inspect files and redactions before writing'},
+        {kind: 'action', id: 'bundle_write', label: 'Write support bundle', note: 'confirm and write redacted bundle to disk'},
+      ];
+    }
     return [
-      {kind: 'field', key: 'bundleRouter', label: 'router URL', help: 'router HTTP URL for /health, /narwhal/state, and /metrics'},
-      {kind: 'field', key: 'bundleOut', label: 'output dir', help: 'new directory path to create on confirmation'},
-      {kind: 'field', key: 'bundleRun', label: 'run dir', help: 'optional local run directory whose logs and artifacts to include'},
-      {kind: 'toggle', key: 'bundleIncludeRequests', label: 'requests', help: 'include prompts and request journal files'},
-      {kind: 'action', id: 'bundle_preview', label: 'Preview support bundle', note: 'inspect files and redactions before writing'},
-      {kind: 'action', id: 'bundle_write', label: 'Write support bundle', note: 'confirm and write redacted bundle to disk'},
+      {kind: 'choice', key: 'completionShell', label: 'shell', choices: COMPLETION_CHOICES},
+      {kind: 'action', id: 'completion_generate', label: 'Generate / install completion', note: 'run narwhal completion for the selected shell'},
     ];
   };
 
@@ -178,7 +217,15 @@ export function Tools(props: PageProps<'tools'>) {
     else if (id === 'observe_status') tool('observe_status', {fleet_name: held.monitorFleet}, fleetLoc);
     else if (id === 'observe_up') tool('observe_up', {fleet_name: held.monitorFleet, router_urls: held.monitorRouter}, fleetLoc);
     else if (id === 'observe_down') tool('observe_down', {fleet_name: held.monitorFleet}, fleetLoc);
-    else if (id === 'tunnel_open') {
+    else if (id === 'observe_targets') {
+      tool(
+        'observe_targets',
+        {router_urls: held.monitorRouter, fleet_name: held.monitorFleet, output_dir: held.targetsOut},
+        fleetLoc,
+      );
+    } else if (id === 'completion_generate') {
+      tool('completion_generate', {shell: held.completionShell}, fleetLoc);
+    } else if (id === 'tunnel_open') {
       const spec = held.tunnelSpec.trim();
       const isPort = /^\d*:\d+$/.test(spec) || /^\d+$/.test(spec);
       const hostTrim = held.tunnelHost.trim();
@@ -295,16 +342,16 @@ export function Tools(props: PageProps<'tools'>) {
       back();
       return;
     }
-    if (/^[1-5]$/.test(input)) {
+    if (/^[1-6]$/.test(input)) {
       held.section = (Number(input) - 1) as Section;
       held.cursor = 0;
       held.scroll = 0;
     } else if (key.leftArrow || input === '[') {
-      held.section = ((held.section + 4) % 5) as Section;
+      held.section = ((held.section + 5) % 6) as Section;
       held.cursor = 0;
       held.scroll = 0;
     } else if (key.rightArrow || input === ']') {
-      held.section = ((held.section + 1) % 5) as Section;
+      held.section = ((held.section + 1) % 6) as Section;
       held.cursor = 0;
       held.scroll = 0;
     } else if (key.upArrow || input === 'k') {
@@ -317,9 +364,15 @@ export function Tools(props: PageProps<'tools'>) {
       held.scroll += 6;
     } else if (input === 'v') {
       toggleDensity();
+    } else if (input === ' ' && current.kind === 'choice') {
+      const idx = current.choices.findIndex(([v]) => v === held[current.key]);
+      held[current.key] = current.choices[(Math.max(0, idx) + 1) % current.choices.length]![0];
     } else if (key.return) {
       if (current.kind === 'field') held.editing = true;
-      else if (current.kind === 'toggle') {
+      else if (current.kind === 'choice') {
+        const idx = current.choices.findIndex(([v]) => v === held[current.key]);
+        held[current.key] = current.choices[(Math.max(0, idx) + 1) % current.choices.length]![0];
+      } else if (current.kind === 'toggle') {
         held.bundleIncludeRequests = !held.bundleIncludeRequests;
       } else runAction(current.id);
     }
@@ -356,6 +409,16 @@ export function Tools(props: PageProps<'tools'>) {
         s(item.label.padEnd(14), on ? 'chosen' : 'strong'),
         s(enabled ? '[x] yes' : '[ ] no', enabled ? 'warn' : 'muted'),
         s(`   ${item.help}`, 'muted'),
+      ];
+    }
+    if (item.kind === 'choice') {
+      const val = held[item.key];
+      const note = item.choices.find(([v]) => v === val)?.[1] ?? '';
+      return [
+        lead,
+        s(item.label.padEnd(14), on ? 'chosen' : 'strong'),
+        s(val, 'info'),
+        s(`   ${note}`, 'muted'),
       ];
     }
     return [
@@ -415,7 +478,9 @@ export function Tools(props: PageProps<'tools'>) {
             s(
               current.kind === 'action'
                 ? current.note
-                : `${current.label}: ${current.help}`,
+                : current.kind === 'choice'
+                  ? `${current.label}: ${current.choices.find(([v]) => v === held[current.key])?.[1] ?? ''}`
+                  : `${current.label}: ${current.help}`,
               'muted',
             ),
           ];
@@ -425,9 +490,9 @@ export function Tools(props: PageProps<'tools'>) {
     : held.confirmBundle !== null
       ? [['tab/arrows', 'choose'], ['enter', 'select'], ['esc', 'cancel']]
       : [
-          ['1-5/[ ]', 'tool'],
+          ['1-6/[ ]', 'tool'],
           [glyph.up(), 'select'],
-          ['enter', current.kind === 'field' ? 'edit' : 'run'],
+          ['enter', current.kind === 'field' ? 'edit' : current.kind === 'choice' ? 'change' : 'run'],
           ['v', compact ? 'comfortable' : 'compact'],
           ['esc', 'back'],
           ['q', 'quit'],

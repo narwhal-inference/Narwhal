@@ -11,7 +11,7 @@ import pytest
 
 from narwhal import command
 from narwhal.deployment.pipeline import run_record
-from narwhal.fleet import cli, console
+from narwhal.fleet import cli
 from narwhal.fleet.cli import relaunch_hint
 from narwhal.fleet.routers import RouterClient
 
@@ -1928,21 +1928,23 @@ def test_commands_stop_when_the_routers_belong_to_two_fleets(argv, monkeypatch, 
     assert set(sent) == {("GET", "/narwhal/state")}
 
 
-def test_the_console_stops_when_the_routers_belong_to_two_fleets(monkeypatch):
+def test_the_console_stops_when_the_routers_belong_to_two_fleets(monkeypatch, capsys):
+    import sys
+
     transport = httpx.MockTransport(
         lambda request: httpx.Response(200, json={"journal_run": request.url.host})
     )
     monkeypatch.setattr(cli, "RouterClient", functools.partial(RouterClient, transport=transport))
-    args = command.build_parser().parse_args(
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    status = command.main(
         ["fleet", "console", "--target", "ssh", "--router", HOLDER, "--router", STANDBY]
     )
-    environment = {"NARWHAL_ROUTER_TOKEN": TOKEN}
 
-    with (
-        pytest.raises(ValueError, match="different fleets"),
-        console.open_console_session(args, environment),
-    ):
-        pass
+    assert status == 2
+    assert "different fleets" in capsys.readouterr().err
 
 
 def test_one_router_or_a_fleet_file_sends_no_check(monkeypatch):
@@ -1962,18 +1964,23 @@ def test_ask_without_a_token_says_that_it_cannot_check(monkeypatch, capsys):
     assert f"{STANDBY} belongs to the same fleet: NARWHAL_ROUTER_TOKEN" in capsys.readouterr().err
 
 
-def test_the_chat_stops_when_the_routers_belong_to_two_fleets(monkeypatch):
+def test_the_chat_stops_when_the_routers_belong_to_two_fleets(monkeypatch, capsys):
+    import sys
+
     transport = httpx.MockTransport(
         lambda request: httpx.Response(200, json={"journal_run": request.url.host})
     )
     monkeypatch.setattr(cli, "RouterClient", functools.partial(RouterClient, transport=transport))
     monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", TOKEN)
-    args = command.build_parser().parse_args(
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    status = command.main(
         ["fleet", "ask", "--target", "ssh", "--router", HOLDER, "--router", STANDBY]
     )
 
-    with pytest.raises(ValueError, match="different fleets"):
-        cli._run_fleet_ask_repl(args, timeout=1.0, raw=False)
+    assert status == 2
+    assert "different fleets" in capsys.readouterr().err
 
 
 def test_autoscale_stops_when_the_routers_belong_to_two_fleets(monkeypatch, tmp_path, capsys):

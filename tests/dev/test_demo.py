@@ -59,7 +59,7 @@ def test_demo_counts_the_requests_each_phase_failed(launched, router):
     assert (found["requests"], found["failed"]) == (2, 1)
 
 
-def test_demo_draws_the_live_view_until_the_load_settles(launched, router):
+def test_demo_runs_headlessly_without_live_panel(launched, router):
     out = Terminal()
 
     found = demo.run(
@@ -68,7 +68,7 @@ def test_demo_draws_the_live_view_until_the_load_settles(launched, router):
     )  # fmt: skip
 
     assert found["status"] == "completed"
-    assert "narwhal dev demo" in out.getvalue()
+    assert out.getvalue() == ""
 
 
 def test_demo_raises_the_error_that_stopped_the_load(launched):

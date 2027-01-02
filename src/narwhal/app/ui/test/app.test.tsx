@@ -11,6 +11,9 @@ import type {Areas, Engine, Fleet, Hello, Incoming, Look, Outgoing, State} from 
 const UP = '\u001B[A';
 const DOWN = '\u001B[B';
 const RIGHT = '\u001B[C';
+const PGUP = '\u001B[5~';
+const PGDN = '\u001B[6~';
+const CTRL_U = '\u0015';
 const TAB = '\t';
 const ESC = '\u001B';
 const ENTER = '\r';
@@ -25,11 +28,20 @@ const hello: Hello = {
 const areas: Areas = {
   type: 'areas',
   areas: [
-    {id: 'fleets', title: 'Fleets', note: 'watch', commands: [
-      {name: 'fleet drain', summary: 'Take an engine out', runs: false, changes: false},
-      {name: 'fleet reset', summary: 'Clear the figures', runs: true, changes: true},
+    {id: 'fleets', title: 'Fleets', note: 'watch', place: {page: 'home'}, commands: [
+      {name: 'fleet drain', summary: 'Take an engine out', runs: false, changes: false, place: {page: 'fleet', action: 'drain'}},
+      {name: 'fleet reset', summary: 'Clear the figures', runs: true, changes: true, place: {page: 'fleet', action: 'reset'}},
     ]},
-    {id: 'diagnose', title: 'Diagnose', note: 'checks', commands: [{name: 'doctor', summary: 'Check this computer', runs: true, changes: false}]},
+    {id: 'deploy', title: 'Deploy', note: 'start and roll', place: {page: 'deploy', section: 'setup'}, commands: [
+      {name: 'deploy init', summary: 'Write a fleet file', runs: false, changes: false, place: {page: 'deploy', section: 'setup'}},
+    ]},
+    {id: 'measure', title: 'Measure', note: 'profiles and trials', place: {page: 'measure', form: 'what-if'}, commands: [
+      {name: 'what-if', summary: 'Replay traces offline', runs: false, changes: false, place: {page: 'measure', form: 'what-if'}},
+      {name: 'trial run', summary: 'Drive live traffic', runs: false, changes: true, place: {page: 'measure', form: 'trial run'}},
+    ]},
+    {id: 'diagnose', title: 'Diagnose', note: 'checks', place: {page: 'diagnose', form: 'doctor'}, commands: [
+      {name: 'doctor', summary: 'Check this computer', runs: true, changes: false, place: {page: 'diagnose', form: 'doctor'}},
+    ]},
   ],
 };
 const engine = (id: string, role: string, state = 'live'): Engine => ({id, role, requests: 2, state, roles: role === 'prefill' ? 'PP' : 'DD', states: 'LL'});
@@ -308,12 +320,13 @@ test('find reaches engines, areas and commands, and takes q as text', async () =
   await ui.press('/', 'q');
   assert.match(ui.text(), /Nothing matches/);
   await ui.press('\u007F', 'd', 'r', 'a', 'i', 'n', ENTER);
-  assert.match(ui.text(), /narwhal · fleets[\s\S]*▸ fleet drain/);
+  assert.match(ui.text(), /narwhal · a[\s\S]*Select a target and press d to drain/);
   ui.close();
   const hits = (text: string) => search(text, state(fleet('a')), areas.areas).map(hit => hit.label);
   assert.deepEqual(hits('a/n2'), ['a/n2']);
   assert.equal(hits('diagnose')[0], 'Diagnose');
-  assert.equal(hits('').length, 9);
+  assert.ok(hits('').includes('Settings'));
+  assert.ok(hits('').includes('Keyboard reference'));
 });
 
 test('text pasted with a final newline opens the best match', async () => {
@@ -323,22 +336,11 @@ test('text pasted with a final newline opens the best match', async () => {
   ui.close();
 });
 
-test('a command with required options explains itself and sends nothing', async () => {
+test('find opens mapped form screens directly without dead-end prompts', async () => {
   const ui = await open(state(fleet('a')));
-  await ui.press('/', 'd', 'r', 'a', 'i', 'n', ENTER, ENTER);
-  assert.match(ui.text(), /narwhal fleet drain needs options/);
+  await ui.press('/', 'd', 'o', 'c', 't', 'o', 'r', ENTER);
+  await ui.see(/narwhal · diagnose · doctor[\s\S]*\$ narwhal doctor/);
   assert.deepEqual(ui.sent, [{type: 'ready'}]);
-  ui.close();
-});
-
-test('a command runs by name and its failure is reported', async () => {
-  const ui = await open(state(fleet('a')));
-  await ui.press('/', 'd', 'o', 'c', 't', 'o', 'r', ENTER, ENTER);
-  await pause(100);
-  assert.deepEqual(ui.sent.at(-1), {type: 'run', name: 'doctor'});
-  ui.deliver({type: 'ran', name: 'doctor', status: 3});
-  await pause(150);
-  assert.match(ui.text(), /narwhal doctor stopped with exit status 3/);
   ui.close();
 });
 
@@ -462,13 +464,13 @@ test('a tab asks for its rows, shows them and scrolls', async () => {
   ui.close();
 });
 
-test('ask hands the terminal to the chat of the chosen fleet', async () => {
+test('ask tab opens the Ink chat screen for reachable fleets and refuses unreachable ones', async () => {
   const ui = await open(state(fleet('a'), fleet('b', {reachable: false, trouble: 'unreachable'})));
   await ui.press(DOWN, '5');
+  await ui.see(/The fleet does not answer/);
   assert.deepEqual(ui.sent, [{type: 'ready'}]);
   await ui.press(UP, '5');
-  await pause(100);
-  assert.deepEqual(ui.sent.at(-1), {type: 'run', name: 'ask', fleet: '/runs/a'});
+  await ui.see(/narwhal · ask · chat[\s\S]*target a \(local\)/);
   ui.close();
 });
 
@@ -481,11 +483,11 @@ test('the selection stays on its fleet when another one appears', async () => {
   ui.close();
 });
 
-test('a fleet on another machine shows where it runs, and ask explains itself', async () => {
+test('a fleet on another machine shows where it runs and opens the Ask screen directly', async () => {
   const ui = await open(state(fleet('lab', {target: 'studio', reach: false})));
   await ui.see(/▸ lab  studio  live/);
   await ui.press('5');
-  await ui.see(/To ask this fleet, open narwhal on studio/);
+  await ui.see(/narwhal · ask · chat[\s\S]*target lab \(studio\)/);
   assert.deepEqual(ui.sent, [{type: 'ready'}]);
   ui.close();
 });
@@ -541,14 +543,28 @@ for (const [where, name] of [
   });
 }
 
-test('with no fleet, enter starts one and the other areas stay reachable', async () => {
-  const ui = await open(state());
-  assert.match(ui.text(), /Start a fleet here[\s\S]*Diagnose/);
-  await ui.press(DOWN, DOWN, DOWN, ENTER);
-  assert.match(ui.text(), /narwhal · diagnose/);
-  await ui.press(ESC, UP, UP, UP, ENTER);
-  await pause(100);
-  assert.deepEqual(ui.sent.at(-1), {type: 'run', name: 'start local'});
+test('with no fleet, Start a fleet here shows dynamic template note and starts nothing until Start is selected', async () => {
+  const customDefaults = {
+    default_template: 'setup_default',
+    served_name: 'qwen-test-0.5b',
+    engine_count: 6,
+    port_base: 8000,
+    start_note: 'qwen-test-0.5b on 6 engines',
+    templates: [{name: 'setup_default', model: 'qwen-test-0.5b', engines: 6, direct: true}],
+    backends: [],
+    default_backend: '',
+    cards: [],
+    workspace_cards: [],
+    workspace_fleets: [],
+    workspace_traces: [],
+  };
+  const ui = await open(state(), {greeting: {...hello, defaults: customDefaults}});
+  assert.match(ui.text(), /Start a fleet here +qwen-test-0\.5b on 6 engines[\s\S]*Diagnose/);
+  await ui.press(ENTER);
+  await ui.see(/narwhal · deploy · setup[\s\S]*\$ narwhal deploy init --target local --template setup_default/);
+  assert.deepEqual(ui.sent, [{type: 'ready'}]);
+  await ui.press(ESC);
+  await ui.see(/Start a fleet here/);
   ui.close();
 });
 
@@ -571,18 +587,11 @@ test('keys that arrive together all count, across pages', async () => {
   ui.close();
 });
 
-test('a command that changes a fleet runs on the second enter', async () => {
+test('find routes fleet reset directly to the fleet screen with confirmation hint', async () => {
   const ui = await open(state(fleet('a')));
-  await ui.press('/', 'r', 'e', 's', 'e', 't', ENTER, ENTER);
-  assert.match(ui.text(), /narwhal fleet reset changes a fleet or this computer\. Press enter again/);
-  await ui.press(UP, DOWN, ENTER);
+  await ui.press('/', 'r', 'e', 's', 'e', 't', ENTER);
+  await ui.see(/narwhal · a[\s\S]*Select a target and press R to reset/);
   assert.deepEqual(ui.sent, [{type: 'ready'}]);
-  await ui.press(ENTER);
-  await pause(100);
-  assert.deepEqual(ui.sent.at(-1), {type: 'run', name: 'fleet reset'});
-  ui.deliver({type: 'ran', name: 'fleet reset', status: 130});
-  await pause(150);
-  assert.match(ui.text(), /You stopped narwhal fleet reset/);
   ui.close();
 });
 
@@ -1129,4 +1138,444 @@ test('tools tunnel passes kubernetes namespace and host shell formats non-zero s
   await ui.see(/ssh lab stopped with exit status 255/);
   assert.doesNotMatch(ui.text(), /narwhal ssh lab/);
   ui.close();
+});
+
+test('deploy screen previews plan, streams stage execution, and offers Resume when a stage fails', async () => {
+  const ui = await open(state(), {columns: 120, rows: 40});
+  await ui.press(ENTER);
+  await ui.see(/narwhal · deploy · setup/);
+
+  // Move to 'Plan stages' and press Enter -> nothing starts yet
+  for (let i = 0; i < 10; i++) await ui.press(DOWN);
+  await ui.press(ENTER);
+  const sentPlan = ui.sent.at(-1) as {type: string; op: string; params: Record<string, unknown>};
+  assert.equal(sentPlan.type, 'deploy');
+  assert.equal(sentPlan.op, 'plan');
+  assert.equal(sentPlan.params['target'], 'local');
+  assert.equal(sentPlan.params['run'], 'runs/dev');
+  assert.equal(sentPlan.params['template'], 'reference-v1.json');
+
+  // Move down to 'Start local fleet (deploy run)' -> requires confirmation with Cancel selected by default
+  await ui.press(DOWN, ENTER);
+  await ui.see(/Start local fleet[\s\S]*\[▸ Cancel \]/);
+  const beforeConfirm = ui.sent.length;
+  await ui.press(ENTER);
+  assert.equal(ui.sent.length, beforeConfirm);
+
+  // Confirm Start -> jumps to Stages tab and sends deploy_run
+  await ui.press(ENTER, TAB, ENTER);
+  await ui.see(/narwhal · deploy · stages/);
+  assert.equal((ui.sent.at(-1) as {type: string}).type, 'deploy_run');
+
+  // Deliver failed stage with cause and stage log + can_resume
+  ui.deliver({
+    type: 'deploy_progress',
+    running: false,
+    ok: false,
+    target: 'local',
+    run: 'runs/dev',
+    stages: [
+      {stage: 'prepare', state: 'succeeded', detail: 'done'},
+      {stage: 'engines', state: 'failed', detail: 'port 8101 busy'},
+    ],
+    current_stage: '',
+    failed_stage: 'engines',
+    failure_cause: 'stage engines failed: address 127.0.0.1:8101 already in use',
+    stage_log: ['binding 127.0.0.1:8101', 'OSError: Address already in use'],
+    can_resume: true,
+    summary: 'Failed at engines',
+  });
+  await ui.see(/Resume from failed stage[\s\S]*address 127\.0\.0\.1:8101 already in use[\s\S]*OSError: Address already in use/);
+
+  // Select 'Resume from failed stage' (cursor index 6 on Stages tab) and confirm
+  for (let i = 0; i < 6; i++) await ui.press(DOWN);
+  await ui.press(ENTER);
+  await ui.see(/\[▸ Cancel \]/);
+  await ui.press(TAB, ENTER);
+  const resumed = ui.sent.at(-1) as {type: string; params: Record<string, unknown>};
+  assert.equal(resumed.type, 'deploy_run');
+  assert.equal(resumed.params['resume'], true);
+  ui.close();
+});
+
+test('ask screen streams reasoning and reply tokens, cancels on Esc, and shows engines, TTFT, and cache share', async () => {
+  const ui = await open(state(fleet('alpha')), {columns: 120, rows: 40});
+  await ui.press('5');
+  await ui.see(/narwhal · ask · chat/);
+
+  // Type prompt and send
+  await ui.press('Hello narwhal', ENTER);
+  const sentAsk = ui.sent.at(-1) as {type: string; turn_id: string; fleet: string; messages: {role: string; content: string}[]};
+  assert.equal(sentAsk.type, 'ask_send');
+  assert.equal(sentAsk.fleet, '/runs/alpha');
+  assert.deepEqual(sentAsk.messages, [{role: 'user', content: 'Hello narwhal'}]);
+
+  ui.deliver({type: 'ask_chunk', turn_id: sentAsk.turn_id, kind: 'reasoning', text: 'checking KV cache'});
+  ui.deliver({type: 'ask_chunk', turn_id: sentAsk.turn_id, kind: 'text', text: 'First chunk'});
+  await ui.see(/streaming reply[\s\S]*First chunk/);
+
+  // Cancel mid-stream with Esc
+  await ui.press(ESC);
+  assert.deepEqual(ui.sent.at(-1), {type: 'ask_cancel', turn_id: sentAsk.turn_id});
+  ui.deliver({
+    type: 'ask_done',
+    turn_id: sentAsk.turn_id,
+    cancelled: true,
+    error: '',
+    reply: 'First chunk',
+    reasoning: 'checking KV cache',
+    engines: {prefill: null, decode: null},
+    ttft_s: null,
+    tokens_per_second: null,
+    output_tokens: null,
+    reasoning_tokens: null,
+    reasoning_seconds: null,
+    cache_share: null,
+    model: 'tiny',
+    router: 'http://127.0.0.1:18000',
+  });
+  await ui.see(/\[cancelled\]/);
+
+  // Second turn completes with engine placement, TTFT, and cache share
+  await ui.press('Second turn', ENTER);
+  const secondAsk = ui.sent.at(-1) as {turn_id: string};
+  ui.deliver({
+    type: 'ask_done',
+    turn_id: secondAsk.turn_id,
+    cancelled: false,
+    error: '',
+    reply: 'Disaggregated reply ready.',
+    reasoning: 'thought step',
+    engines: {prefill: 'n1', decode: 'n2'},
+    ttft_s: 0.042,
+    tokens_per_second: 88.4,
+    output_tokens: 16,
+    reasoning_tokens: 5,
+    reasoning_seconds: 0.02,
+    cache_share: '75% cached (96/128)',
+    model: 'tiny',
+    router: 'http://127.0.0.1:18000',
+  });
+  await ui.see(/Disaggregated reply ready\.[\s\S]*prefill n1 (?:→|->) decode n2[\s\S]*75% cached \(96\/128\)/);
+  ui.close();
+});
+
+test('requests screen browses local and rotated journals, opens request details, and explains remote out-of-reach journals', async () => {
+  const ui = await open(state(fleet('alpha'), fleet('remote-ssh', {location: 'ops@gpu1:runs/prod', target: 'ops@gpu1', reach: false})), {
+    columns: 120,
+    rows: 40,
+  });
+  await ui.press('J');
+  await ui.see(/narwhal · requests · recent/);
+  assert.deepEqual(ui.sent.at(-1), {type: 'journal_query', fleet: '/runs/alpha', filter: 'recent'});
+
+  ui.deliver({
+    type: 'journal_result',
+    fleet: '/runs/alpha',
+    mode: 'file',
+    filter: 'recent',
+    slow_ms: 2000,
+    notice: '',
+    files: ['journal.jsonl.1', 'journal.jsonl'],
+    summary: {requests: 2, completed: 2, failed: 0, retried: 1, single_leg: 0, lending: 0},
+    requests: [
+      {
+        rid: 'req-rotated-01',
+        terminal: 'completed',
+        prefill_iid: 'n1',
+        decode_iid: 'n2',
+        prefill_role: 'prefill',
+        single_leg: false,
+        lending: false,
+        retried: true,
+        attempts: 2,
+        input_len: 512,
+        output_len: 64,
+        cached_tokens: 256,
+        ttft_s: 0.11,
+        tpot_s: 0.018,
+        duration_s: 1.26,
+        timings: {prefill_s: 0.09, handoff_s: 0.02, decode_s: 1.15},
+        attempt_failures: [{phase: 'decode', iid: 'n3', reason: 'engine_reset'}],
+        error: '',
+      },
+    ],
+    router_figures: null,
+  });
+  await ui.see(/2 journal file\(s\)[\s\S]*req-rotated-01/);
+
+  // Open single request detail view with Enter
+  await ui.press(ENTER);
+  await ui.see(/engines & placement[\s\S]*prefill_s[\s\S]*engine_reset/);
+  await ui.press(ESC);
+  await ui.see(/req-rotated-01/);
+
+  // Switch fleet with 'f' to remote-ssh -> out-of-reach notice + router figures
+  await ui.press('f');
+  assert.deepEqual(ui.sent.at(-1), {type: 'journal_query', fleet: 'ops@gpu1:runs/prod', filter: 'recent'});
+  ui.deliver({
+    type: 'journal_result',
+    fleet: 'ops@gpu1:runs/prod',
+    mode: 'remote',
+    filter: 'recent',
+    slow_ms: 2000,
+    notice: 'Request journal files live on ops@gpu1 and are out of direct local file reach. Showing live router figures instead.',
+    remote_host: 'ops@gpu1',
+    files: [],
+    summary: null,
+    requests: [],
+    router_figures: {
+      reachable: true,
+      address: 'http://127.0.0.1:18000',
+      target: 'ops@gpu1',
+      model: 'tiny',
+      served: 420,
+      failed: 1,
+      unserved: 0,
+      attainment: 0.992,
+      switches: 3,
+      window_s: 30,
+      ttft_p50: 0.08,
+      ttft_p95: 0.19,
+      tpot_p50: 0.015,
+      tpot_p95: 0.024,
+      requests_per_second: 14.0,
+      output_tokens_per_second: 510.0,
+    },
+  });
+  await ui.see(/out of direct local file reach[\s\S]*live router figures[\s\S]*420/);
+  ui.close();
+});
+
+test('measure forms show exact CLI command, confirm before fleet load, and keep background jobs running across screens', async () => {
+  const customDefaults = {
+    default_template: 'setup_default',
+    served_name: 'tiny',
+    engine_count: 4,
+    port_base: 8000,
+    start_note: 'tiny on 4 engines',
+    templates: [{name: 'setup_default', model: 'tiny', engines: 4, direct: true}],
+    backends: [],
+    default_backend: '',
+    cards: [{slug: 'qwen2.5-7b-a100', label: 'Qwen 7B on A100', note: 'verified A100 card'}],
+    workspace_cards: [],
+    workspace_fleets: [],
+    workspace_traces: [],
+  };
+  const ui = await open(state(fleet('alpha')), {
+    columns: 120,
+    rows: 40,
+    greeting: {...hello, defaults: customDefaults},
+  });
+  // Open what-if via Find
+  await ui.press('/', 'w', 'h', 'a', 't', '-', 'i', 'f', ENTER);
+  await ui.see(/narwhal · measure · what-if[\s\S]*\$ narwhal what-if --card qwen2\.5-7b-a100/);
+
+  // Switch to tab 3 ('trial run') -> puts load on a fleet -> requires confirmation with Cancel default
+  await ui.press('3');
+  await ui.see(/narwhal · measure · trial run[\s\S]*\$ narwhal trial run/);
+  // Navigate to Run action at bottom of form
+  for (let i = 0; i < 8; i++) await ui.press(DOWN);
+  const sentBefore = ui.sent.length;
+  await ui.press(ENTER);
+  await ui.see(/sends live load to the fleet[\s\S]*\[▸ Cancel \]/);
+  await ui.press(ENTER);
+  assert.equal(ui.sent.length, sentBefore);
+
+  // Confirm -> starts background job
+  await ui.press(ENTER, TAB, ENTER);
+  assert.equal((ui.sent.at(-1) as {type: string; form?: string}).form, 'trial run');
+  ui.deliver({
+    type: 'job_state',
+    jobs: [
+      {
+        id: 'j1',
+        form: 'trial run',
+        command: 'narwhal trial run --base http://127.0.0.1:18000',
+        state: 'running',
+        status: 'running',
+        exit_code: null,
+        elapsed_s: 1.4,
+        summary: '',
+        error: '',
+        rows: [],
+        data: {},
+      },
+    ],
+  });
+  await ui.see(/Background jobs  \[j1 trial run: running 1\.4s\]/);
+
+  // Navigate back to Home while job runs, deliver completion, reopen Measure and see finished output
+  await ui.press(ESC);
+  await ui.see(/▸ alpha /);
+  ui.deliver({
+    type: 'job_state',
+    jobs: [
+      {
+        id: 'j1',
+        form: 'trial run',
+        command: 'narwhal trial run --base http://127.0.0.1:18000',
+        state: 'done',
+        status: 'succeeded',
+        exit_code: 0,
+        elapsed_s: 4.2,
+        summary: 'trial run succeeded (4.2s)',
+        error: '',
+        rows: [[['attainment  99.4% across 120 requests', 'ok']]],
+        data: {attainment: 0.994},
+      },
+    ],
+    latest: {
+      id: 'j1',
+      form: 'trial run',
+      command: 'narwhal trial run --base http://127.0.0.1:18000',
+      state: 'done',
+      status: 'succeeded',
+      exit_code: 0,
+      elapsed_s: 4.2,
+      summary: 'trial run succeeded (4.2s)',
+      error: '',
+      rows: [[['attainment  99.4% across 120 requests', 'ok']]],
+      data: {attainment: 0.994},
+    },
+  });
+  await ui.see(/trial run succeeded/);
+  await ui.press('/', 't', 'r', 'i', 'a', 'l', ' ', 'r', 'u', 'n', ENTER);
+  await ui.see(/attainment  99\.4% across 120 requests/);
+  ui.close();
+});
+
+test('settings screen saves preferences, shows CLI/env overrides, and keyboard reference opens on ?', async () => {
+  const initialSettings = {
+    path: '/tmp/xdg/narwhal/settings.json',
+    saved: {theme: 'auto' as const, density: 'auto' as const, window_s: 30, default_fleet: 'beta'},
+    effective: {theme: 'dark' as const, density: 'auto' as const, window_s: 30, default_fleet: 'beta'},
+    overrides: {theme: 'CLI --theme / NARWHAL_THEME'},
+  };
+  const ui = await open(state(fleet('alpha'), fleet('beta')), {
+    columns: 120,
+    rows: 40,
+    greeting: {...hello, settings: initialSettings},
+  });
+  // default_fleet 'beta' is selected initially on Home!
+  await ui.see(/▸ beta  local/);
+
+  // Open keyboard reference with '?' and close with '?'
+  await ui.press('?');
+  await ui.see(/Keyboard reference[\s\S]*open Find to jump/);
+  await ui.press('?');
+  await ui.see(/▸ beta  local/);
+
+  // Open Settings with ','
+  await ui.press(',');
+  await ui.see(/Settings file  \/tmp\/xdg\/narwhal\/settings\.json[\s\S]*active: dark via CLI --theme \/ NARWHAL_THEME/);
+  await ui.press(DOWN, ']');
+  assert.deepEqual(ui.sent.at(-1), {type: 'settings_save', params: {density: 'comfortable'}});
+  ui.close();
+});
+
+test('PgDn/PgUp scroll output below Deploy and Measure controls, SSH/K8s Start confirm, and CLI previews match backend', async () => {
+  // 1. Deploy: PgDn scrolls output below controls without snapping back, and SSH/K8s Start require confirmation
+  const ui = await open(state(), {columns: 100, rows: 22});
+  await ui.press(ENTER);
+  await ui.see(/narwhal · deploy · setup/);
+
+  const longRows = Array.from({length: 25}, (_, i) => [[`output-line-${i + 1}`, ''] as [string, string]]);
+  ui.deliver({
+    type: 'deploy_result',
+    op: 'plan',
+    ok: true,
+    summary: 'Plan ready',
+    error: '',
+    rows: longRows,
+    data: {},
+  });
+  await pause();
+  assert.doesNotMatch(ui.text(), /output-line-20/);
+  await ui.press(PGDN, PGDN, PGDN, PGDN);
+  await ui.see(/output-line-20/);
+  await ui.press(PGUP, PGUP, PGUP, PGUP);
+  await ui.see(/▸ target/);
+
+  // Switch target to ssh -> Start prompts for confirmation with Cancel default
+  await ui.press(ENTER);
+  await ui.see(/target ssh/);
+  for (let i = 0; i < 19; i++) await ui.press(DOWN);
+  const beforeSshStart = ui.sent.length;
+  await ui.press(ENTER);
+  await ui.see(/Execute SSH deployment stages[\s\S]*\[▸ Cancel \]/);
+  await ui.press(ENTER);
+  assert.equal(ui.sent.length, beforeSshStart);
+
+  // Switch target to kubernetes -> Start prompts for confirmation with Cancel default
+  for (let i = 0; i < 19; i++) await ui.press(UP);
+  await ui.press(ENTER);
+  await ui.see(/target kubernetes/);
+  for (let i = 0; i < 16; i++) await ui.press(DOWN);
+  const beforeK8sStart = ui.sent.length;
+  await ui.press(ENTER);
+  await ui.see(/Apply narwhal-fleet\.yaml and run Kubernetes deployment stages\?[\s\S]*\[▸ Cancel \]/);
+  await ui.press(ENTER);
+  assert.equal(ui.sent.length, beforeK8sStart);
+  ui.close();
+
+  // 2. Measure: PgDn scrolls job output below controls, and what-if / trial run / profile sweep previews match backend
+  const ui2 = await open(state(fleet('alpha')), {
+    columns: 160,
+    rows: 22,
+    greeting: {
+      ...hello,
+      initial: {page: 'measure', form: 'what-if', preset: {card: 'c1', rate_scale: '2.5', fleet_out: 'out.yaml', target: 'ssh', html_out: 'rep.html'}},
+    },
+  });
+  await ui2.press(PGDN);
+  await ui2.see(/--rate-scale 2\.5[\s\S]*--fleet-out out\.yaml --target ssh --html-out[\s\S]*rep\.html/);
+  ui2.deliver({
+    type: 'job_state',
+    jobs: [
+      {
+        id: 'j1',
+        form: 'what-if',
+        command: 'narwhal what-if',
+        state: 'done',
+        status: 'success',
+        exit_code: 0,
+        elapsed_s: 1.0,
+        summary: 'done',
+        error: '',
+        rows: Array.from({length: 25}, (_, i) => [[`job-row-${i + 1}`, ''] as [string, string]]),
+        data: {},
+      },
+    ],
+  });
+  await pause();
+  assert.doesNotMatch(ui2.text(), /job-row-20/);
+  await ui2.press(PGDN, PGDN, PGDN, PGDN);
+  await ui2.see(/job-row-20/);
+
+  // profile sweep repeats --only per engine
+  await ui2.press('4');
+  await ui2.see(/narwhal · measure · profile sweep/);
+  await ui2.press(DOWN, DOWN, ENTER, 'e1, e2', ENTER);
+  await ui2.see(/--only e1 --only e2/);
+
+  // trial run omits blank optional flags when cleared
+  await ui2.press('3');
+  await ui2.see(/narwhal · measure · trial run/);
+  await ui2.press(DOWN, DOWN, DOWN, ENTER, CTRL_U, ENTER);
+  assert.doesNotMatch(ui2.text(), /--rate /);
+  ui2.close();
+
+  // 3. Ask Demo load on @endpoint previews --fleet instead of --run @endpoint
+  const ui3 = await open(state(fleet('alpha')), {
+    columns: 110,
+    rows: 26,
+    greeting: {
+      ...hello,
+      initial: {page: 'ask', fleet: '@endpoint', mode: 'demo', endpointFleets: ['alpha', 'beta']},
+    },
+  });
+  await ui3.see(/narwhal dev demo --fleet alpha,beta/);
+  assert.doesNotMatch(ui3.text(), /--run @endpoint/);
+  ui3.close();
 });

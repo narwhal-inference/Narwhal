@@ -33,7 +33,7 @@ from .runner import (
     sweep_rate_cliff,
 )
 from .traces import TRACE_FORMATS, TraceArrival, generate_shape, parse_shape, read_trace
-from .tui import WhatIfStudio, _default_bundled, detect_trace_format, discover_workspace
+from .workspace import _default_bundled, detect_trace_format, discover_workspace
 
 DESCRIPTION = (
     "Replay timestamped traces or synthetic workload shapes against sample-verified profile cards, "
@@ -198,7 +198,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--no-interactive",
         action="store_true",
-        help="run headless without launching the interactive terminal studio",
+        help="run headless without opening the interactive Narwhal app screen",
     )
 
 
@@ -332,7 +332,7 @@ def _load_cli_arrivals(
 
 
 def _should_run_interactive(args: argparse.Namespace) -> bool:
-    """Return True when `what-if` should launch the interactive `WhatIfStudio` TUI."""
+    """Whether `what-if` should open the interactive `Measure` app screen."""
     if (
         results.json_mode()
         or args.no_interactive
@@ -644,31 +644,29 @@ def run(args: argparse.Namespace) -> int:
         slo = _validate_args(args)
 
         if _should_run_interactive(args):
-            zero_arg = args.card is None and args.trace is None and args.shape == "phase-shift"
-            explicit_card: ProfileCard | None = None
-            explicit_slug: str | None = None
+            from ..app import host
+
+            preset: dict[str, str] = {
+                "shape": str(args.shape),
+                "engines": str(args.engines),
+                "ttft_s": str(args.ttft_s),
+                "tpot_s": str(args.tpot_s),
+                "target": str(args.target),
+            }
             if args.card is not None:
-                explicit_slug, explicit_card = _resolve_card(args.card)
-                explicit_card = _apply_transport_override(explicit_card, args.transport)
-            studio = WhatIfStudio(
-                card=explicit_card,
-                card_slug=explicit_slug,
-                trace_path=args.trace,
-                trace_format=args.trace_format,
-                shape_spec=args.shape,
-                num_engines=args.engines,
-                slo=slo,
-                rate_scale=args.rate_scale,
-                gpu_hour_usd=args.gpu_hour_usd,
-                fleet_target=args.target,
-                start_in_picker=zero_arg,
+                explicit_slug, _ = _resolve_card(args.card)
+                preset["card"] = explicit_slug
+            if args.trace is not None:
+                if not args.trace.is_file():
+                    raise FileNotFoundError(f"trace file not found: {args.trace}")
+                preset["trace"] = str(args.trace)
+            if args.transport:
+                preset["transport"] = str(args.transport)
+            return host.launch_screen(
+                {"page": "measure", "form": "what-if", "preset": preset},
+                command_name="what-if",
+                fallback="narwhal what-if --no-interactive (or --format json)",
             )
-            if args.card is None and args.transport:
-                studio.card = _apply_transport_override(studio.card, args.transport)
-                studio._native_handoff = studio.card.handoff
-            rep = studio.run()
-            results.set_data(rep.to_document(include_timelines=False))
-            return 0
 
         slug, card = _resolve_card(args.card)
         card = _apply_transport_override(card, args.transport)

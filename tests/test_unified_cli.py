@@ -330,81 +330,25 @@ def test_trial_ssh_autowire_uses_ready_socket_and_api_key_without_unforwarded_st
     assert router_headers == {"authorization": "Bearer ssh_router_tok_secret"}
 
 
-def test_zero_arg_interactive_tty_renders_welcome_and_workspace_summary(
-    tmp_path, monkeypatch, capsys
-):
-    import argparse
-    import os
+def test_zero_arg_interactive_tty_opens_app_or_reports_missing_node(monkeypatch, capsys):
+    from narwhal.app import host, node
 
-    import narwhal
-    from narwhal import logo
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("NO_COLOR", raising=False)
+    opened: list[bool] = []
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(host, "open_app", lambda: (opened.append(True), 0)[1])
 
     assert command.main([]) == 0
-    empty_out, empty_err = capsys.readouterr()
-    assert empty_err == ""
-    assert "Narwhal" in empty_out
-    assert f"v{narwhal.__version__}" in empty_out
-    assert logo.SMALL[0][0] in empty_out
-    assert "no fleet manifest in current directory" in empty_out
-    for category in ("Setup", "Deploy", "Operate", "Measure", "Diagnose"):
-        assert category in empty_out
-    for starter in ("narwhal dev demo", "narwhal deploy init", "narwhal doctor", "narwhal --help"):
-        assert starter in empty_out
+    assert opened == [True]
 
-    (tmp_path / "fleet-secrets.yaml").write_text(
-        "routerToken: ultra-secret-welcome-token\n", encoding="utf-8"
-    )
-    (tmp_path / "narwhal-fleet.yaml").write_text(
-        "apiVersion: narwhal-inference.com/v1alpha1\n"
-        "kind: NarwhalFleet\n"
-        "spec:\n"
-        "  ssh:\n"
-        "    secretsFile: fleet-secrets.yaml\n",
-        encoding="utf-8",
-    )
-    runs_dev = tmp_path / "runs" / "dev"
-    runs_dev.mkdir(parents=True)
-    (runs_dev / "instance.json").write_text(
-        json.dumps({"engine_count": 2, "router_url": "http://127.0.0.1:18000"}),
-        encoding="utf-8",
-    )
-    (runs_dev / "lifecycle.json").write_text(
-        json.dumps(
-            {
-                "run": str(runs_dev / "run-1"),
-                "phase": "ready",
-                "processes": [
-                    {
-                        "name": "router",
-                        "identity": {"pid": os.getpid(), "boot_id": "b", "start_ticks": 1},
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
+    monkeypatch.setattr(host, "open_app", lambda: None)
+    monkeypatch.setattr(host, "offer", lambda: False)
+    monkeypatch.setattr(node, "find", lambda: None)
 
-    assert command.main(["--theme", "light", "--color", "always"]) == 0
-    ws_out = capsys.readouterr().out
-    import re
-
-    ws_plain = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", ws_out).split())
-    assert "narwhal-fleet.yaml (target: ssh)" in ws_plain
-    assert "runs/dev ready (2 engines)" in ws_plain
-    assert "ultra-secret-welcome-token" not in ws_out
-    assert "\x1b[" in ws_out
-
-    monkeypatch.setenv("NO_COLOR", "1")
-    assert command.main([]) == 0
-    plain_out = capsys.readouterr().out
-    assert "\x1b[" not in plain_out
-    assert "narwhal-fleet.yaml (target: ssh)" in plain_out
-    assert not any(ch in plain_out for ch in ("┌", "┐", "└", "┘"))
-    _ = argparse
+    assert command.main([]) == 2
+    err = capsys.readouterr().err
+    assert "narwhal-inference[app]" in err
+    assert "narwhal --help" in err
 
 
 def test_zero_arg_non_tty_and_json_preserve_exit_code_2(monkeypatch, capsys):
@@ -477,16 +421,13 @@ def test_root_and_subcommand_help_group_all_commands_across_themes(monkeypatch, 
         assert "Examples" in sub_out
 
 
-def test_every_help_and_welcome_example_command_parses_cleanly():
+def test_every_help_example_command_parses_cleanly():
     import shlex
 
     from narwhal.terminal.help_formatter import HELP_EXAMPLES
-    from narwhal.terminal.welcome import STARTER_COMMANDS
 
     parser = command.build_parser()
-    examples = [cmd for group in HELP_EXAMPLES.values() for cmd, _ in group] + [
-        cmd for cmd, _ in STARTER_COMMANDS
-    ]
+    examples = [cmd for group in HELP_EXAMPLES.values() for cmd, _ in group]
     for raw_cmd in examples:
         tokens = shlex.split(raw_cmd)
         assert tokens[0] == "narwhal"
