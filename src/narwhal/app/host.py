@@ -269,7 +269,7 @@ class Host:
         elif self._runner.busy:
             self._send({**answer, "summary": "", "error": f"{self._runner.title} is still running"})
         else:
-            secrets = Redactor(tracker.source.tokens)
+            secrets = Redactor(tracker.tokens)
 
             def finished(summary: str, error: str = "") -> None:
                 with contextlib.suppress(Exception):
@@ -303,7 +303,7 @@ class Host:
 
     def _secrets_for(self, fleet: str) -> tuple[str, ...]:
         tracker = self._board.tracker(fleet) if fleet else None
-        return tracker.source.tokens if tracker is not None else ()
+        return tracker.tokens if tracker is not None else ()
 
     def _tool(self, tool: str, params: Mapping[str, Any], fleet: str) -> None:
         secrets = self._secrets_for(fleet)

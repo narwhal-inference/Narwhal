@@ -596,3 +596,30 @@ def test_76_engines_over_600_ticks_stays_under_200_mb_combined_rss(tmp_path):
     combined_hwm = report["python"]["VmHWM"] + report["node"]["VmHWM"]
     assert combined_rss < 200.0, report
     assert combined_hwm < 200.0, report
+
+
+def test_host_secrets_for_saved_fleet_includes_link_about_tokens(tmp_path):
+    from narwhal.app.fleets import Source
+
+    link = Scripted(answer(10), repeat=True)
+    remote_token = "cd" * 32
+    link.about = {"secrets": (remote_token,)}
+    saved_src = Source(
+        "ssh-prod",
+        "prod-host:/runs/dev",
+        "",
+        (),
+        target="prod-host",
+        reach=("--fleet", "ssh-prod"),
+    )
+    board = Board(lambda: [saved_src], connect=lambda _: link)
+    try:
+        board.refresh()
+        tracker = board.tracker(saved_src.location)
+        assert tracker is not None
+        assert tracker.poll()
+
+        app_host = host.Host(tmp_path / "node", board)
+        assert app_host._secrets_for(saved_src.location) == (remote_token,)
+    finally:
+        board.stop()

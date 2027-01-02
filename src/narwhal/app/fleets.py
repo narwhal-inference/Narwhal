@@ -261,8 +261,15 @@ class Tracker:
         """Whether the underlying connection paces its own polling interval."""
         return self._line is not None and self._line.paced
 
+    @property
+    def tokens(self) -> tuple[str, ...]:
+        """Known router control tokens from local discovery and active fleet links."""
+        with self._lock:
+            extra = tuple(str(one) for one in self._about.get("secrets", ()) if one)
+        return tuple(dict.fromkeys((*self.source.tokens, *extra)))
+
     def _redactor(self) -> Redactor:
-        return Redactor((*self.source.tokens, *self._about.get("secrets", ())))
+        return Redactor(self.tokens)
 
     def poll(self) -> bool:
         """Fetch one router sample, update the rolling window, and return success."""
@@ -274,14 +281,16 @@ class Tracker:
                 if self._line is None:
                     self._line = self._connect(self.source)
                 state, metrics = self._line.fetch()
-                self._about = self._line.about
+                with self._lock:
+                    self._about = self._line.about
                 at = self._clock()
                 self._record(watch.parse(at, state, metrics, self.source.address))
                 return True
             except Exception as error:
                 label, detail = _trouble(error)
+                redacted = self._redactor().text(detail)
                 with self._lock:
-                    self._problem = label, self._redactor().text(detail)
+                    self._problem = label, redacted
                     self._times.append(self._clock() if at is None else at)
                     self._frames.append({})
                     self._marks.append({})

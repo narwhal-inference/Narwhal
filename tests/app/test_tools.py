@@ -143,6 +143,7 @@ def fake_router_http() -> Any:
     srv.shutdown()
 
 
+@pytest.mark.timeout(20)
 def test_tools_fleet_file_validate_inspect_and_diff_match_cli_and_report_line_numbers(
     tmp_path: Path,
 ) -> None:
