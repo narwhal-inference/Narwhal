@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
 from contextvars import ContextVar
+from pathlib import Path
 
 from . import command_results as results
 from .cli_support import add_version_argument, documentation
@@ -135,51 +137,64 @@ def _main(argv: list[str]) -> int:
     from .simulation import cli as simulation_cli
 
     parser = build_parser()
+    prior_cwd = Path.cwd()
+    prior_env: dict[str, str | None] = {}
     try:
-        os.environ.update(names.environment(argv))
-        directory = names.folder(argv)
-        argv = names.expand(argv, parser)
-    except (OSError, ValueError) as error:
-        if results.json_mode():
-            raise
-        return failure("narwhal", "fleets", error, 2)
-    args = parser.parse_args(argv)
-    if directory is not None and args.command != "config":
-        names.enter(args, directory, parser, argv)
-    if args.command == "deploy":
-        raw = _raw_arguments.get()
-        args._raw_argv = list(raw) if raw is not None else list(argv)
-    if args.command == "dev":
-        dev_cli.check_arguments(parser, args)
-    if args.command == "config":
-        return config_cli.run(args)
-    if args.command == "completion":
-        return completion.run(args, parser)
-    if args.command == "diagnostics":
-        return bundle.run(args)
-    if args.command == "doctor":
-        return doctor.run(args)
-    if args.command == "deploy":
-        return deploy_cli.run(args)
-    if args.command == "fleet":
-        return fleet_cli.run(args)
-    if args.command == "fleets":
-        return names_cli.run(args)
-    if args.command == "profile":
-        return profile_subcommands.run(args)
-    if args.command == "card":
-        return card_cli.run(args)
-    if args.command == "check":
-        return check_subcommands.run(args)
-    if args.command == "trial":
-        return trial_cli.run(args)
-    if args.command == "observe":
-        return observe_cli.run(args)
-    if args.command == "journal":
-        return journal_cli.run(args)
-    if args.command == "what-if":
-        return simulation_cli.run(args)
-    return dev_cli.run(args)
+        try:
+            for key, value in names.environment(argv).items():
+                prior_env[key] = os.environ.get(key)
+                os.environ[key] = value
+            directory = names.folder(argv, parser)
+            argv = names.expand(argv, parser)
+        except (OSError, ValueError) as error:
+            if results.json_mode():
+                raise
+            return failure("narwhal", "fleets", error, 2)
+        args = parser.parse_args(argv)
+        if directory is not None and args.command != "config":
+            names.enter(args, directory, parser, argv)
+        if args.command == "deploy":
+            raw = _raw_arguments.get()
+            args._raw_argv = list(raw) if raw is not None else list(argv)
+        if args.command == "dev":
+            dev_cli.check_arguments(parser, args)
+        if args.command == "config":
+            return config_cli.run(args)
+        if args.command == "completion":
+            return completion.run(args, parser)
+        if args.command == "diagnostics":
+            return bundle.run(args)
+        if args.command == "doctor":
+            return doctor.run(args)
+        if args.command == "deploy":
+            return deploy_cli.run(args)
+        if args.command == "fleet":
+            return fleet_cli.run(args)
+        if args.command == "fleets":
+            return names_cli.run(args)
+        if args.command == "profile":
+            return profile_subcommands.run(args)
+        if args.command == "card":
+            return card_cli.run(args)
+        if args.command == "check":
+            return check_subcommands.run(args)
+        if args.command == "trial":
+            return trial_cli.run(args)
+        if args.command == "observe":
+            return observe_cli.run(args)
+        if args.command == "journal":
+            return journal_cli.run(args)
+        if args.command == "what-if":
+            return simulation_cli.run(args)
+        return dev_cli.run(args)
+    finally:
+        for key, previous in prior_env.items():
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+        with contextlib.suppress(OSError):
+            os.chdir(prior_cwd)
 
 
 if __name__ == "__main__":

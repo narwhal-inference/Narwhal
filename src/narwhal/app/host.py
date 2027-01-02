@@ -281,7 +281,11 @@ class Host:
                     child.wait(CLOSE_S)
                 except subprocess.TimeoutExpired:
                     child.terminate()
-                    child.wait()
+                    try:
+                        child.wait(CLOSE_S)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
                 if child.returncode:
                     with contextlib.suppress(OSError, termios.error):
                         sys.stdout.write(RESTORE if self._ready else "")

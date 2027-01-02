@@ -28,26 +28,69 @@ NEEDED = {
 
 
 def deployed(home, name="prod-run"):
-    """Write a minimal SSH fleet manifest and return its `SavedFleet` entry."""
+    """Write a minimal valid SSH fleet manifest and return its `SavedFleet` entry."""
+    import hashlib
+
+    import narwhal
+    from narwhal.deployment.spec import release_manifest
+
+    def digest(seed: str) -> str:
+        return "sha256:" + hashlib.sha256(seed.encode()).hexdigest()
+
+    def image(label: str) -> release_manifest.Image:
+        pinned = digest(label)
+        platform = release_manifest.Platform(digest(label + "-m"), digest(label + "-i"))
+        return release_manifest.Image(
+            f"example.org/{label}@{pinned}", pinned, {"linux/amd64": platform}
+        )
+
+    release = release_manifest.Manifest(
+        narwhal.__version__,
+        {label: image(label) for label in release_manifest.IMAGES},
+        {
+            "narwhal": release_manifest.Chart(
+                f"oci://example.org/charts/narwhal:{narwhal.__version__}", digest("chart")
+            )
+        },
+        {"vllm": image("vllm"), "sglang": image("sglang")},
+    )
     home.mkdir(exist_ok=True)
     fleet = home / "narwhal-fleet.yaml"
     fleet.write_text(
         json.dumps(
             {
+                "apiVersion": "narwhal-inference.com/v1alpha1",
                 "kind": "NarwhalFleet",
+                "metadata": {"name": "fleet"},
                 "spec": {
+                    "release": {
+                        "version": release.version,
+                        "manifestSha256": release_manifest.sha256(release.encode()),
+                    },
+                    "engines": {
+                        "image": digest("engine"),
+                        "model": {"name": "tiny-model", "treeSha256": "a" * 64},
+                    },
                     "ssh": {
                         "knownHosts": "ssh.known_hosts",
                         "secretsFile": "secrets.yaml",
-                        "hosts": [],
+                        "hosts": [
+                            {"name": "node-1", "destination": "deploy@10.0.0.1"},
+                            {"name": "node-2", "destination": "deploy@10.0.0.2"},
+                        ],
+                        "router": {"url": "http://10.0.0.1:8000"},
+                        "modelDir": "/models/tiny-model",
+                        "runDir": "/srv/runs",
                         "monitoring": {"fleetName": name},
-                    }
+                    },
                 },
             }
         )
     )
     (home / "ssh.known_hosts").write_text(f"{name}\n")
-    (home / "secrets.yaml").write_text("{}")
+    secrets = home / "secrets.yaml"
+    secrets.write_text(json.dumps({"routerToken": "cd" * 32}))
+    secrets.chmod(0o600)
     return SavedFleet("ssh", fleet=str(fleet), directory=str(home))
 
 
@@ -99,10 +142,18 @@ def test_every_command_that_takes_a_fleet_accepts_a_name_or_says_why_not(
     original = [*path, *NEEDED.get(path[-1], []), "--fleet", name]
     given = list(original)
     observe_project = path in (("observe", "status"), ("observe", "down"))
+    if path == ("diagnostics", "collect") and name == "east":
+        with pytest.raises(
+            ValueError,
+            match="narwhal diagnostics collect --fleet east requires --router URL for a Kubernetes",
+        ):
+            names.expand(given, parser)
+        return
     if (
         name != "studio"
         and "--target" not in options
         and path[0] not in ("config", "trial", "journal")
+        and path != ("diagnostics", "collect")
         and not observe_project
     ):
         with pytest.raises(ValueError, match=f"{path[-1]} cannot use the saved fleet {name}"):
@@ -277,6 +328,10 @@ def test_add_list_and_forget(tmp_path, capsys):
         (["add", "Bad Name", "--namespace", "x"], "is not a fleet name"),
         (["add", "new", "missing.yaml"], "no fleet file or run directory"),
         (["add", "new"], "give a run directory"),
+        (["add", "web", "http://127.0.0.1:18000"], "not a URL"),
+        (["add", "web", "https://router.example.com:8443"], "not a URL"),
+        (["add", "bad", "bad$host:/runs/dev"], "not a valid SSH destination"),
+        (["add", "--", "bad", "-oProxyCommand=id:/runs/dev"], "not a valid SSH destination"),
         (["forget", "nobody"], "no fleet is named nobody"),
     ],
 )
@@ -410,3 +465,264 @@ def test_a_deleted_directory_is_named(tmp_path, capsys):
 
     assert command.main(["fleet", "status", "--fleet", "prod"]) == 2
     assert "prod deploys from" in capsys.readouterr().err
+
+
+def test_diagnostics_collect_supports_local_ssh_and_kubernetes_fleets(
+    tmp_path, monkeypatch, parser
+):
+    import os
+
+    from narwhal.dev import launch, lifecycle
+    from narwhal.diagnostics import bundle
+
+    local_dir = tmp_path / "local-run"
+    local_dir.mkdir()
+    (local_dir / "fleet.yaml").write_text("kind: NarwhalFleet\n")
+    k8s_dir = tmp_path / "k8s-home"
+    k8s_dir.mkdir()
+    k8s_fleet = k8s_dir / "fleet.yaml"
+    k8s_fleet.write_text(
+        "apiVersion: narwhal-inference.com/v1alpha1\nkind: NarwhalFleet\nspec:\n  engines: {}\n"
+    )
+    existing = names.load()
+    names.save(
+        {
+            **existing,
+            "local-manifest": SavedFleet("local", run=str(local_dir)),
+            "east-file": SavedFleet("kubernetes", fleet=str(k8s_fleet), directory=str(k8s_dir)),
+        }
+    )
+
+    monkeypatch.setattr(
+        lifecycle, "instance", lambda root: {"router_url": "http://127.0.0.1:18000"}
+    )
+    monkeypatch.setattr(launch, "router_token", lambda root: "ab" * 32)
+
+    local_args = parser.parse_args(
+        names.expand(["diagnostics", "collect", "--fleet", "studio", "--out", "b-local"], parser)
+    )
+    assert local_args.router == "http://127.0.0.1:18000"
+    assert local_args.instance == Path("/runs/dev")
+    assert local_args.fleet is None
+
+    manifest_args = parser.parse_args(
+        names.expand(
+            ["diagnostics", "collect", "--fleet", "local-manifest", "--out", "b-local-2"], parser
+        )
+    )
+    assert manifest_args.fleet == local_dir / "fleet.yaml"
+    assert manifest_args.instance == local_dir
+
+    with pytest.raises(ValueError, match="already sets --router; give one of them"):
+        names.expand(
+            [
+                "diagnostics",
+                "collect",
+                "--fleet",
+                "studio",
+                "--router",
+                "http://127.0.0.1:9",
+                "--out",
+                "b",
+            ],
+            parser,
+        )
+
+    home = tmp_path / "prod-home"
+    ssh_args = parser.parse_args(
+        names.expand(["diagnostics", "collect", "--fleet", "prod", "--out", "b-ssh"], parser)
+    )
+    assert ssh_args.router == "http://10.0.0.1:8000"
+    assert ssh_args.fleet == home / "narwhal-fleet.yaml"
+    assert ssh_args.run == home / ".narwhal/runs/prod-run"
+
+    ssh_override = parser.parse_args(
+        names.expand(
+            [
+                "diagnostics",
+                "collect",
+                "--fleet",
+                "prod",
+                "--router",
+                "http://127.0.0.1:18080",
+                "--out",
+                "b-ssh-tunnel",
+            ],
+            parser,
+        )
+    )
+    assert ssh_override.router == "http://127.0.0.1:18080"
+    assert ssh_override.fleet == home / "narwhal-fleet.yaml"
+    assert ssh_override.run == home / ".narwhal/runs/prod-run"
+
+    with pytest.raises(
+        ValueError,
+        match="narwhal diagnostics collect --fleet east requires --router URL for a Kubernetes",
+    ):
+        names.expand(["diagnostics", "collect", "--fleet", "east", "--out", "b-k8s"], parser)
+
+    k8s_ns_args = parser.parse_args(
+        names.expand(
+            [
+                "diagnostics",
+                "collect",
+                "--fleet",
+                "east",
+                "--router",
+                "http://127.0.0.1:18081",
+                "--out",
+                "b-k8s",
+            ],
+            parser,
+        )
+    )
+    assert k8s_ns_args.router == "http://127.0.0.1:18081"
+    assert k8s_ns_args.fleet is None
+
+    k8s_file_args = parser.parse_args(
+        names.expand(
+            [
+                "diagnostics",
+                "collect",
+                "--fleet",
+                "east-file",
+                "--router",
+                "http://127.0.0.1:18081",
+                "--out",
+                "b-k8s-2",
+            ],
+            parser,
+        )
+    )
+    assert k8s_file_args.router == "http://127.0.0.1:18081"
+    assert k8s_file_args.fleet == k8s_fleet
+
+    captured: list[dict[str, object]] = []
+
+    def fake_run(args):
+        captured.append(
+            {
+                "router": args.router,
+                "out": args.out,
+                "fleet": args.fleet,
+                "instance": args.instance,
+                "run": args.run,
+                "token": os.environ.get("NARWHAL_ROUTER_TOKEN"),
+                "cwd": Path.cwd(),
+            }
+        )
+        return 0
+
+    monkeypatch.setattr(bundle, "run", fake_run)
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+
+    assert command.main(["diagnostics", "collect", "--fleet", "studio", "--out", "out-local"]) == 0
+    assert command.main(["diagnostics", "collect", "--fleet", "prod", "--out", "out-ssh"]) == 0
+    assert (
+        command.main(
+            [
+                "diagnostics",
+                "collect",
+                "--fleet",
+                "east",
+                "--router",
+                "http://127.0.0.1:18081",
+                "--out",
+                "out-k8s",
+            ]
+        )
+        == 0
+    )
+
+    assert captured[0]["token"] == "ab" * 32
+    assert captured[0]["out"] == Path("out-local")
+    assert captured[1]["token"] == "cd" * 32
+    assert captured[1]["out"] == caller / "out-ssh"
+    assert captured[1]["cwd"] == home
+    assert captured[2]["token"] is None
+    assert Path.cwd() == caller
+    assert "NARWHAL_ROUTER_TOKEN" not in os.environ
+
+
+def test_folder_skips_deploy_init_and_config_and_enter_resolves_string_paths(
+    tmp_path, monkeypatch, parser, started
+):
+    here = tmp_path / "here"
+    weights = here / "weights"
+    weights.mkdir(parents=True)
+    monkeypatch.chdir(here)
+
+    assert names.folder(["deploy", "init", "--fleet", "prod"], parser) is None
+    assert names.folder(["config", "validate", "--fleet", "prod"], parser) is None
+    assert names.folder([], parser) is None
+
+    assert (
+        command.main(
+            [
+                "deploy",
+                "plan",
+                "--fleet",
+                "prod",
+                "--model",
+                "./weights",
+                "--reuse-from",
+                "./prev-run",
+            ]
+        )
+        == 0
+    )
+    assert started["model"] == str(weights)
+    assert started["reuse_from"] == str(here / "prev-run")
+    assert started["cwd"] == tmp_path / "prod-home"
+    assert Path.cwd() == here
+
+    assert command.main(["deploy", "plan", "--fleet", "prod", "--model", "Qwen/Qwen3-8B"]) == 0
+    assert started["model"] == "Qwen/Qwen3-8B"
+    assert Path.cwd() == here
+
+    from narwhal.deployment import cli as deploy_cli
+
+    init_seen = {}
+
+    def capture_init(args):
+        init_seen["cwd"] = Path.cwd()
+        init_seen["fleet"] = args.fleet
+        return 0
+
+    monkeypatch.setattr(deploy_cli, "run", capture_init)
+    shutil.rmtree(tmp_path / "prod-home")
+    assert command.main(["deploy", "init", "--fleet", "prod"]) == 0
+    assert init_seen == {"cwd": here, "fleet": Path("prod")}
+    assert Path.cwd() == here
+
+
+def test_command_main_restores_prior_environment_and_cwd(tmp_path, monkeypatch, started):
+    import os
+
+    from narwhal.dev import launch, lifecycle
+    from narwhal.observability.stack import cli as observe_cli
+
+    monkeypatch.setattr(lifecycle, "instance", lambda root: {"router_url": "http://127.0.0.1:1"})
+    monkeypatch.setattr(launch, "router_token", lambda root: "ab" * 32)
+    seen_env = []
+
+    def capture_observe(_args):
+        seen_env.append(os.environ.get("NARWHAL_ROUTER_TOKEN"))
+        return 0
+
+    monkeypatch.setattr(observe_cli, "run", capture_observe)
+
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+
+    assert command.main(["observe", "status", "--fleet", "studio"]) == 0
+    assert seen_env == ["ab" * 32]
+    assert "NARWHAL_ROUTER_TOKEN" not in os.environ
+
+    monkeypatch.setenv("NARWHAL_ROUTER_TOKEN", "ef" * 32)
+    assert command.main(["fleet", "status", "--fleet", "prod"]) == 0
+    assert Path.cwd() == here
+    assert os.environ["NARWHAL_ROUTER_TOKEN"] == "ef" * 32

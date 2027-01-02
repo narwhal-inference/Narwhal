@@ -12,7 +12,7 @@ description: "Root options for narwhal plus narwhal config and narwhal diagnosti
 | `narwhal config` | Validate, inspect, and diff router fleet files and `NarwhalFleet` YAML manifests offline. | [`validate`](#narwhal-config-validate), [`inspect`](#narwhal-config-inspect), [`diff`](#narwhal-config-diff) |
 | `narwhal completion` | Print or install shell completion scripts for bash, zsh, fish, or PowerShell. | [`narwhal completion`](#narwhal-completion) |
 | `narwhal card` | Export, check, and list portable profile cards. | [`export`](#narwhal-card-export), [`verify`](#narwhal-card-verify), [`list`](#narwhal-card-list) |
-| `narwhal fleets` | Save, list, and forget names for local, SSH, and Kubernetes fleets. | [`add`](#narwhal-fleets-add), [`list`](#narwhal-fleets-list), [`forget`](#narwhal-fleets-forget) |
+| `narwhal fleets` | Save, list, and forget names for local, `HOST:DIR`, SSH, and Kubernetes fleets. | [`add`](#narwhal-fleets-add), [`list`](#narwhal-fleets-list), [`forget`](#narwhal-fleets-forget) |
 | `narwhal observe` | Start, inspect, or stop the monitoring stack and write Prometheus target files. | [`up`](#narwhal-observe-up), [`status`](#narwhal-observe-status), [`down`](#narwhal-observe-down), [`targets`](#narwhal-observe-targets) |
 | `narwhal journal` | Summarize and tail router request journals. | [`narwhal journal`](journal.md) |
 | `narwhal profile` | Measure, refit, merge, and copy engine performance profiles. | [`narwhal profile`](profile.md) |

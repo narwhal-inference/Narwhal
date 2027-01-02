@@ -48,7 +48,7 @@ class Line(Protocol):
         ...
 
     def fetch(self) -> Answer:
-        """Router state dictionary and Prometheus metrics text."""
+        """Fetch router state and Prometheus metrics text."""
         ...
 
     def close(self) -> None:
@@ -66,7 +66,7 @@ class Connection:
 
 
 def checked(found: httpx.Response) -> httpx.Response:
-    """Validated HTTP response, raising `Trouble` on auth or status failures."""
+    """Verify `found` succeeded, raising `Trouble` on auth or HTTP status failures."""
     if found.status_code in (401, 403):
         raise Trouble("token refused", "the router refused the control token")
     if not found.is_success:
@@ -137,7 +137,7 @@ class Held:
 
 @contextlib.contextmanager
 def remote(saved: SavedFleet) -> Iterator[Connection]:
-    """Context manager opening an SSH Unix-socket connection to a remote local fleet."""
+    """Open an SSH Unix-socket connection to a remote local fleet."""
     run = RemoteRun(saved.host, saved.run)
     try:
         path = run.socket()
@@ -169,7 +169,7 @@ def remote(saved: SavedFleet) -> Iterator[Connection]:
 
 @contextlib.contextmanager
 def deployed(saved: SavedFleet) -> Iterator[Connection]:
-    """Context manager opening SSH port-forwards to a deployed SSH fleet."""
+    """Open SSH port-forwards and a state reader for a deployed SSH fleet."""
     from ..deployment.spec import fleet_spec
     from ..fleet import cli as fleet_cli
     from ..fleet.routers import RouterClient
@@ -215,7 +215,7 @@ def _run_directory(saved: SavedFleet) -> Path | None:
 
 @contextlib.contextmanager
 def cluster(saved: SavedFleet) -> Iterator[Connection]:
-    """Context manager opening a Kubernetes watch reader for a cluster fleet."""
+    """Open a Kubernetes watch reader for a cluster fleet."""
     from ..deployment.kubernetes import cli as kubernetes_cli
     from ..deployment.kubernetes import cluster as cluster_client
     from ..deployment.spec import fleet_spec

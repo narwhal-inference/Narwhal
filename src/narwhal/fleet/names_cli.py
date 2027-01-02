@@ -14,7 +14,9 @@ from ..cli_support import documentation, failure
 from ..terminal.console import active_theme, render_console
 from . import names
 
-DESCRIPTION = "Name local, SSH, and Kubernetes fleets, and use a name wherever --fleet applies."
+DESCRIPTION = (
+    "Name local, HOST:DIR, SSH, and Kubernetes fleets, and use a name wherever --fleet applies."
+)
 ACTIONS = {
     "add": "Save a name for a fleet.",
     "list": "List the saved fleets.",

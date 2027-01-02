@@ -130,6 +130,8 @@ def test_the_router_answers_through_ssh_with_the_token_of_the_fleet(connect, run
     one = connect(run)
 
     assert ask(one) == f"Bearer {TOKEN}"
+    assert one._process is not None
+    assert one._process.stderr is None
     assert stat.S_IMODE(one.socket().parent.stat().st_mode) == 0o700
 
 
@@ -183,11 +185,17 @@ def test_close_ends_the_connection_and_removes_the_socket(connect, run):
     ("prepare", "message"),
     [
         (lambda run: shutil.rmtree(run), "has no directory"),
-        (lambda run: (run / "instance.json").unlink(), "holds no local fleet"),
+        (lambda run: (run / "instance.json").unlink(), "does not contain a local fleet"),
         (lambda run: (run / "instance.json").write_text("{"), "are damaged"),
         (lambda run: (run / "instance.json").write_text("{}"), "are damaged"),
+        (
+            lambda run: (run / "instance.json").write_text(
+                json.dumps({"router_url": "http://:18000"})
+            ),
+            "are damaged",
+        ),
     ],
-    ids=["no-directory", "no-fleet", "not-json", "no-address"],
+    ids=["no-directory", "no-fleet", "not-json", "no-address", "no-host"],
 )
 def test_a_missing_fleet_is_explained(connect, run, prepare, message):
     prepare(run)
@@ -405,3 +413,56 @@ def test_fleet_commands_reach_a_saved_remote_local_fleet_over_ssh(
     ask_doc = json.loads(capsys.readouterr().out)["data"]
     assert ask_doc["reply"] == "hello from lab"
     assert ask_doc["engines"] == {"prefill": "n1", "decode": "n2"}
+
+
+def test_ipv6_router_address_forwards_with_bracketed_host(connect, tmp_path):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None:
+            """Stay silent."""
+
+        def do_GET(self) -> None:
+            """Answer with the authorization header."""
+            body = str(self.headers.get("authorization")).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class IPv6Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    try:
+        httpd = IPv6Server(("::1", 0), Handler)
+    except OSError:
+        pytest.skip("IPv6 loopback unavailable")
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        root = tmp_path / "ipv6-run"
+        root.mkdir()
+        (root / "instance.json").write_text(json.dumps({"router_url": f"http://[::1]:{port}"}))
+        (root / "router-token").write_text(TOKEN + "\n")
+
+        one = connect(root)
+        assert ask(one) == f"Bearer {TOKEN}"
+    finally:
+        httpd.shutdown()
+
+
+def test_forward_uses_a_tempfile_for_stderr_and_explains_silent_forward_exit(tmp_path):
+    silent = tmp_path / "fake-ssh"
+    silent.write_text("#!/bin/sh\nexit 1\n")
+    silent.chmod(0o755)
+    one = RemoteRun("lab", "/runs/dev", ssh=(str(silent),))
+    one.documents = {"instance.json": {"router_url": "http://127.0.0.1:18000"}}
+
+    with pytest.raises(RemoteFleetError, match="SSH socket forward did not open"):
+        one._forward()
+
+    noisy_run = tmp_path / "noisy-run"
+    noisy_run.mkdir()
+    (noisy_run / "instance.json").write_text(json.dumps({"router_url": "http://:18000"}))
+    one_bad = RemoteRun("lab", str(noisy_run), ssh=(str(silent),))
+    one_bad.documents = {"instance.json": {"router_url": "http://:18000"}}
+    with pytest.raises(RemoteFleetError, match="are damaged"):
+        one_bad._forward()

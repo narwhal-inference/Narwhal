@@ -294,7 +294,8 @@ PAGES: tuple[Page, ...] = (
                     ),
                     (
                         "`narwhal fleets`",
-                        "Save, list, and forget names for local, SSH, and Kubernetes fleets.",
+                        "Save, list, and forget names for local, `HOST:DIR`, SSH, and Kubernetes "
+                        "fleets.",
                         _links("narwhal fleets", "add", "list", "forget"),
                     ),
                     (

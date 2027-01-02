@@ -109,46 +109,62 @@ class RemoteRun:
             name, _, text = part.partition("\n")
             found[name] = text.strip()
         if not found.get("instance.json"):
-            raise RemoteFleetError(f"{self.run} on {self.host} holds no local fleet")
+            raise RemoteFleetError(f"{self.run} on {self.host} does not contain a local fleet")
         self.token = found.pop("router-token", "")
         try:
             self.documents = {name: json.loads(text) for name, text in found.items() if text}
-            port = urlsplit(self.address).port
+            origin = urlsplit(self.address)
+            hostname, port = origin.hostname, origin.port
         except ValueError:
-            port = None
-        if port is None:
+            hostname, port = None, None
+        if not hostname or port is None:
             raise RemoteFleetError(f"the fleet files of {self.run} on {self.host} are damaged")
 
     def _forward(self) -> None:
+        try:
+            origin = urlsplit(self.address)
+            hostname, port = origin.hostname, origin.port
+        except ValueError:
+            hostname, port = None, None
+        if not hostname or port is None:
+            raise RemoteFleetError(f"the fleet files of {self.run} on {self.host} are damaged")
+        target = f"[{hostname}]" if ":" in hostname else hostname
         folder = Path(tempfile.mkdtemp(prefix="narwhal-"))
-        path, origin = folder / "router.sock", urlsplit(self.address)
-        process = subprocess.Popen(
-            [
-                *[*self._ssh, *OPTIONS, "-T"],
-                *["-o", "ExitOnForwardFailure=yes", "-o", "StreamLocalBindMask=0177"],
-                *["-L", f"{path}:{origin.hostname}:{origin.port}", "--", self.host],
-                "exec cat >/dev/null",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
-        deadline = time.monotonic() + CONNECT_S + 2
-        while time.monotonic() < deadline and process.poll() is None:
-            with (
-                contextlib.suppress(OSError),
-                socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe,
-            ):
-                probe.connect(str(path))
-                self._folder, self._process = folder, process
-                return
-            time.sleep(0.05)
-        process.kill()
-        _, error = process.communicate()
-        shutil.rmtree(folder, ignore_errors=True)
-        cause = _last_line(error.decode(errors="replace")) or "no forward opened"
-        raise RemoteFleetError(f"cannot reach {self.host} over SSH: {cause}")
+        path = folder / "router.sock"
+        with tempfile.TemporaryFile() as stderr_file:
+            try:
+                process = subprocess.Popen(
+                    [
+                        *[*self._ssh, *OPTIONS, "-T"],
+                        *["-o", "ExitOnForwardFailure=yes", "-o", "StreamLocalBindMask=0177"],
+                        *["-L", f"{path}:{target}:{port}", "--", self.host],
+                        "exec cat >/dev/null",
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr_file,
+                    start_new_session=True,
+                )
+            except OSError:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+            deadline = time.monotonic() + CONNECT_S + 2
+            while time.monotonic() < deadline and process.poll() is None:
+                with (
+                    contextlib.suppress(OSError),
+                    socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe,
+                ):
+                    probe.connect(str(path))
+                    self._folder, self._process = folder, process
+                    return
+                time.sleep(0.05)
+            process.kill()
+            process.communicate()
+            shutil.rmtree(folder, ignore_errors=True)
+            stderr_file.seek(0)
+            error = stderr_file.read().decode(errors="replace")
+            cause = _last_line(error) or "SSH socket forward did not open"
+            raise RemoteFleetError(f"cannot reach {self.host} over SSH: {cause}")
 
     def _close(self) -> None:
         if self._process is not None:
@@ -160,7 +176,7 @@ class RemoteRun:
             self._folder = None
 
     def socket(self) -> Path:
-        """Local Unix domain socket path forwarded to the remote router."""
+        """Open or reuse the SSH forward and return its local Unix socket path."""
         with self._lock:
             if self._process is not None and self._process.poll() is None and self._folder:
                 return self._folder / "router.sock"

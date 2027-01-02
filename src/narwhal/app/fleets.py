@@ -93,7 +93,7 @@ class RouterLine:
         return links.checked(found)
 
     def fetch(self) -> Answer:
-        """Router state dictionary and Prometheus metrics text from the active router."""
+        """Fetch router state and Prometheus metrics text from the active router."""
         return self._get("/narwhal/state").json(), self._get("/metrics").text
 
     def close(self) -> None:
