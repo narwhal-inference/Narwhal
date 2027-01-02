@@ -19,6 +19,8 @@ export function Start({state, areas, version, status, go, run, memory}: PageProp
     const by = step(input, key);
     const id = items[chosen.at]?.[0];
     if (by !== 0) chosen.move(by);
+    else if (input === 't' || input === '8') go({page: 'tools'});
+    else if (key.return && id === 'area tools') go({page: 'tools'});
     else if (key.return && id?.startsWith('area ')) go({page: 'area', area: id.slice(5)});
     else if (key.return && id === 'add') go({page: 'add'});
     else if (key.return && id) run(id);

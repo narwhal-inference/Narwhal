@@ -96,13 +96,43 @@ def test_explain_gives_the_decision_its_evidence_and_its_checks():
 
 
 def test_explain_leaves_out_what_the_router_does_not_report():
-    state, _ = answer(control={"last_decision": {"result": "held"}})
+    state, _ = answer(control={"last_decision": {"result": "held", "prefill": 1, "decode": 1}})
     shown = text(views.explain(state, "http://router"))
 
     assert not [line for line in shown if "-" in line.replace("last decision", "")]
     assert "evidence" not in shown
+    assert "None" not in "".join(shown)
     none = text(views.explain(answer()[0], "http://router"))
     assert none[-1] == "the controller has made no decision yet"
+
+
+def test_details_describes_live_cordoned_removed_engines_and_routers():
+    state, _ = answer(
+        resident={"n1": {"prefill": 3, "decode": 1}},
+        load={"n1": 0.75},
+        residency={"n1": ["a", "b"]},
+        cordoned=[{"iid": "n4", "node": "gpu-2", "warm_standby": True, "gpu_footprint_mib": 128}],
+        ha={"role": "primary", "epoch": 7},
+        slo={"ttft_s": 0.5, "tpot_s": 0.04},
+    )
+    eng_lines = "\n".join(text(views.details(state, "ssh", "http://router:8000", "n1")))
+    assert "engine n1" in eng_lines
+    assert "prefill" in eng_lines
+    assert "0.75" in eng_lines
+    assert "2" in eng_lines
+
+    cordon_lines = "\n".join(text(views.details(state, "ssh", "http://router:8000", "n4")))
+    assert "cordoned" in cordon_lines
+    assert "gpu-2" in cordon_lines
+    assert "128 MiB" in cordon_lines
+
+    removed_lines = "\n".join(text(views.details(state, "local", "http://router:8000", "n99")))
+    assert "removed from router membership" in removed_lines
+
+    router_lines = "\n".join(text(views.details(state, "ssh", "http://router:8000", "router")))
+    assert "router (router)" in router_lines
+    assert "http://router:8000" in router_lines
+    assert "7" in router_lines
 
 
 def test_a_tab_that_cannot_be_read_names_the_cause_and_no_token(source, monkeypatch):

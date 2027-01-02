@@ -406,6 +406,8 @@ def locate_spans(
     *,
     error: BaseException | None = None,
     text: str | None = None,
+    max_spans: int | None = _MAX_SPANS,
+    dedupe_coords: bool = True,
 ) -> list[SourceSpan]:
     """Locate 1-based `SourceSpan` highlights in `path` for syntax or field `problems`."""
     raw_text = _read_source_file(path) if text is None else text
@@ -486,7 +488,7 @@ def locate_spans(
             if "is not a NarwhalFleet document" in problem:
                 span = _node_span(path, lines, composed, clean_label)
                 coords = (span.line, span.column)
-                if coords not in seen_coords:
+                if not dedupe_coords or coords not in seen_coords:
                     seen_coords.add(coords)
                     spans.append(span)
             continue
@@ -496,12 +498,70 @@ def locate_spans(
             continue
         span = _node_span(path, lines, target_node, clean_label)
         coords = (span.line, span.column)
-        if coords not in seen_coords:
+        if not dedupe_coords or coords not in seen_coords:
             seen_coords.add(coords)
             spans.append(span)
-        if len(spans) >= _MAX_SPANS:
+        if max_spans is not None and len(spans) >= max_spans:
             break
     return spans
+
+
+def diagnose_problems(
+    path: Path,
+    problems: Sequence[str] | None = None,
+    *,
+    detail: str = "",
+    error: BaseException | None = None,
+) -> list[dict[str, Any]]:
+    """Redacted line-numbered diagnostics for validation or syntax problems in `path`."""
+    raw_text = "" if _is_secret_file(path) else (_read_source_file(path) or "")
+    redactor = _build_redactor(raw_text)
+    items = (
+        [str(item) for item in problems if str(item).strip()]
+        if problems
+        else _split_problems(detail or str(error or ""), error)
+    )
+    lines = raw_text.splitlines()
+    entries: list[dict[str, Any]] = []
+    for item in items:
+        clean_msg = item.strip()
+        for prefix in (f"{path}: ", f"{path.resolve()}: ", f"{path.name}: "):
+            if clean_msg.startswith(prefix):
+                clean_msg = clean_msg[len(prefix) :].strip()
+                break
+        spans = (
+            locate_spans(
+                path,
+                [item],
+                error=error,
+                text=raw_text,
+                max_spans=1,
+                dedupe_coords=False,
+            )
+            if raw_text
+            else []
+        )
+        if spans:
+            span = spans[0]
+            raw_line = lines[span.line - 1] if 1 <= span.line <= len(lines) else ""
+            entries.append(
+                {
+                    "line": span.line,
+                    "column": span.column,
+                    "message": redactor.text(clean_msg or span.label),
+                    "code": redactor.text(raw_line.strip()),
+                }
+            )
+        else:
+            entries.append(
+                {
+                    "line": None,
+                    "column": None,
+                    "message": redactor.text(clean_msg),
+                    "code": "",
+                }
+            )
+    return entries
 
 
 def _redact_line_and_span(

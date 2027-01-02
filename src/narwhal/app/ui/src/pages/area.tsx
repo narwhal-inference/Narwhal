@@ -17,7 +17,6 @@ export function Area({place, areas, status, back, run, say, memory}: PageProps<'
       say(`narwhal ${command.name} changes a fleet or this computer. Press enter again to run it.`);
       return;
     }
-    if (asked) say('');
     setAsked('');
     if (by !== 0) chosen.move(by);
     else if (key.escape || key.leftArrow) back();

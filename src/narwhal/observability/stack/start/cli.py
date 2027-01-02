@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from typing import TextIO
 
 from narwhal.observability.stack.artifacts import stage_artifacts, tool_target
 from narwhal.observability.stack.make_targets import (
@@ -44,6 +45,7 @@ def start(
     get: HttpGet = http_get,
     timeout_s: float = DEFAULT_READY_TIMEOUT_S,
     target_writer: Callable[[TargetContract, str | None, str], None] = stage_artifacts,
+    output: TextIO | None = None,
 ) -> dict[str, Container]:
     """Stage configs, start the stack, wait for target scraping, and print endpoints."""
     services = configured_services(env)
@@ -56,12 +58,13 @@ def start(
     launched = wait_ready(services, stack, get=get, timeout_s=timeout_s)
     prometheus = next(service for service in services if service.name == "prometheus")
     for warning in wait_collection(prometheus, contract, token, get=get, timeout_s=timeout_s):
-        print(f"warning: {warning}")
+        print(f"warning: {warning}", file=output)
     for service in services:
         container = launched[service.name]
         print(
             f"{service.label} ready at {service.listener.url} "
-            f"({container.cid[:12]}, {container.image})"
+            f"({container.cid[:12]}, {container.image})",
+            file=output,
         )
     return launched
 

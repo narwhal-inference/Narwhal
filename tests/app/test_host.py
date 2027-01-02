@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import pty
@@ -21,7 +20,7 @@ from narwhal.app import host, node
 from narwhal.app.fleets import Board
 from narwhal.terminal import console
 
-from .conftest import TOKEN, Scripted, answer
+from .conftest import ASK, TOKEN, Scripted, answer
 
 ENTER_SCREEN, LEAVE_SCREEN = b"\x1b[?1049h", b"\x1b[?1049l"
 
@@ -144,17 +143,33 @@ def test_the_app_ends_with_the_python_process():
 @pytest.mark.timeout(30)
 @needs_node
 def test_a_command_takes_the_terminal_and_returns_it():
-    session = Session(
-        OPEN.replace("raise", "host.areas.RUNS['doctor'] = (('card', 'list'),)\nraise")
+    setup = (
+        "import sys, time\n"
+        "host.areas.RUNS['doctor'] = (('card', 'list'),)\n"
+        "orig = host.Host._call\n"
+        "def slow_call(argv):\n"
+        "    rc = orig(argv)\n"
+        "    print('CHILD_PROMPT', flush=True)\n"
+        "    time.sleep(0.08)\n"
+        "    print('CHILD_READ:' + sys.stdin.readline().strip(), flush=True)\n"
+        "    return rc\n"
+        "host.Host._call = staticmethod(slow_call)\n"
+        "raise"
     )
+    session = Session(OPEN.replace("raise", setup))
     session.until(b"Deploy a fleet")
 
     session.type(b"/", b"doctor", b"\r", b"\r")
+    session.until(b"CHILD_PROMPT")
+    os.write(session.fd, b"typed_ahead\n")
+    session.until(b"CHILD_READ:typed_ahead", seconds=5)
     session.until(b"Press Enter to return")
+    session.settle()
     returned = len(session.output)
     os.write(session.fd, b"\n")
-    deadline = time.monotonic() + 10
-    while b"Deploy a fleet" not in session.output[returned:] and time.monotonic() < deadline:
+    deadline = time.monotonic() + 5
+    while ENTER_SCREEN not in session.output[returned:]:
+        assert time.monotonic() < deadline, session.output[-2000:]
         session.read()
     session.type(b"q")
 
@@ -331,6 +346,7 @@ def test_an_interrupt_between_commands_does_not_end_the_app(stand_in, monkeypatc
     assert handled == [{"type": "ready"}]
 
 
+@pytest.mark.timeout(25)
 def test_a_command_keeps_the_look_and_ignores_modules_in_this_directory(tmp_path, monkeypatch):
     (tmp_path / "yaml.py").write_text("raise SystemExit('the wrong yaml')")
     monkeypatch.chdir(tmp_path)
@@ -342,23 +358,6 @@ def test_a_command_keeps_the_look_and_ignores_modules_in_this_directory(tmp_path
 
     assert argv[4:6] == ["--theme", "light"]
     assert subprocess.run(argv, capture_output=True, timeout=20).returncode == 0
-
-
-ASK = ("fleet", "ask", "--target", "local", "--run", "/runs/a")
-
-
-@pytest.fixture
-def with_fleet(source, monkeypatch):
-    """Host of an app that follows one fleet, and the commands that it ran."""
-    line = Scripted(answer(), repeat=True)
-    board = Board(lambda: [dataclasses.replace(source(), ask=ASK)], connect=lambda _: line)
-    board.refresh()
-    assert line.asked.wait(5)
-    ran = []
-    monkeypatch.setattr(host.Host, "_call", lambda _, argv: ran.append(argv) or 0)
-    monkeypatch.setattr("builtins.input", lambda *_: "")
-    yield host.Host(None, board), ran
-    board.stop()
 
 
 @pytest.mark.parametrize(
@@ -614,3 +613,30 @@ def test_76_engines_over_600_ticks_stays_under_200_mb_combined_rss(tmp_path):
     combined_hwm = report["python"]["VmHWM"] + report["node"]["VmHWM"]
     assert combined_rss < 200.0, report
     assert combined_hwm < 200.0, report
+
+
+def test_host_secrets_for_saved_fleet_includes_link_about_tokens(tmp_path):
+    from narwhal.app.fleets import Source
+
+    link = Scripted(answer(10), repeat=True)
+    remote_token = "cd" * 32
+    link.about = {"secrets": (remote_token,)}
+    saved_src = Source(
+        "ssh-prod",
+        "prod-host:/runs/dev",
+        "",
+        (),
+        target="prod-host",
+        reach=("--fleet", "ssh-prod"),
+    )
+    board = Board(lambda: [saved_src], connect=lambda _: link)
+    try:
+        board.refresh()
+        tracker = board.tracker(saved_src.location)
+        assert tracker is not None
+        assert tracker.poll()
+
+        app_host = host.Host(tmp_path / "node", board)
+        assert app_host._secrets_for(saved_src.location) == (remote_token,)
+    finally:
+        board.stop()

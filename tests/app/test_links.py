@@ -115,8 +115,8 @@ def test_saved_fleets_join_the_running_ones_under_their_names(source):
 
     assert set(found) == {"studio", "lab", "prod"}
     assert found["studio"].address == local.address
-    assert (found["lab"].target, found["lab"].ask) == ("user@lab", ())
-    assert found["prod"].ask == ("fleet", "ask", "--fleet", "prod")
+    assert (found["lab"].target, found["lab"].reach) == ("user@lab", ())
+    assert found["prod"].reach == ("--fleet", "prod")
     assert found["prod"].command == "narwhal fleet watch --fleet prod"
 
 
@@ -170,7 +170,7 @@ def test_facts_of_the_connection_and_the_real_pace_reach_the_screen():
     shown = made.snapshot()
 
     assert (shown["address"], shown["model"], shown["slots"]) == ("http://router", "big", 4)
-    assert (shown["target"], shown["asks"], shown["step_s"]) == ("ssh", True, 2.0)
+    assert (shown["target"], shown["reach"], shown["step_s"]) == ("ssh", True, 2.0)
     assert shown["figures"]["requests_per_second"]["value"] == 2.0
     line.answers.append(Trouble("router error", f"no {TOKEN}"))
     assert not made.poll()
@@ -224,6 +224,7 @@ board.stop()
 """
 
 
+@pytest.mark.timeout(25)
 @pytest.mark.skipif(sys.platform != "linux", reason="names a process through a link")
 def test_closing_ends_a_tunnel_that_is_still_opening(tmp_path):
     fake = tmp_path / "ssh"

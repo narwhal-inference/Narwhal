@@ -1,13 +1,21 @@
 import type {Key} from 'ink';
 import {createContext, useContext, useLayoutEffect} from 'react';
-import type {Area, State, View} from './protocol.js';
+import type {Area, State, ToolResult, TunnelItem, View} from './protocol.js';
 
 export type Place =
   | {page: 'home'}
   | {page: 'fleet'; fleet: string; name: string; engine?: string}
   | {page: 'area'; area: string; command?: string}
   | {page: 'find'}
-  | {page: 'add'};
+  | {page: 'add'}
+  | {page: 'tools'; fleet?: string};
+
+export type DensityMode = 'auto' | 'compact' | 'comfortable';
+
+export const isCompact = (mode: DensityMode, columns: number, rows: number): boolean =>
+  mode === 'compact' || (mode === 'auto' && (rows <= 26 || columns < 96));
+
+export type ActOptions = {entry?: string; allow_outage?: boolean};
 
 export type PageProps<P extends Place['page']> = {
   place: Extract<Place, {page: P}>;
@@ -15,6 +23,8 @@ export type PageProps<P extends Place['page']> = {
   areas: Area[];
   version: string;
   status: string;
+  density: DensityMode;
+  toggleDensity: () => void;
   go: (place: Place, replace?: boolean) => void;
   back: () => void;
   run: (name: string, fleet?: string) => void;
@@ -22,6 +32,11 @@ export type PageProps<P extends Place['page']> = {
   look: (fleet: string, engine: string, name: string) => void;
   save: (name: string, location: string) => void;
   refused: string;
+  act: (action: string, fleet: string, engine: string, options?: ActOptions) => void;
+  tool: (name: string, params: Record<string, unknown>, fleet?: string) => void;
+  shell: (params: Record<string, unknown>, fleet?: string) => void;
+  toolResult: ToolResult | null;
+  tunnels: TunnelItem[];
   say: (text: string) => void;
   memory: Record<string, unknown>;
 };
@@ -48,7 +63,7 @@ export function step(input: string, key: Key, page = 10): number {
   return 0;
 }
 
-export type Choice = {at: number; move: (by: number) => void};
+export type Choice = {at: number; id: string; move: (by: number) => void; select: (id: string) => void};
 
 export function choice(memory: Record<string, unknown>, slot: string, ids: string[], first = ''): Choice {
   const held = (memory[slot] ??= {id: first, at: 0}) as {id: string; at: number};
@@ -58,7 +73,15 @@ export function choice(memory: Record<string, unknown>, slot: string, ids: strin
     if (ids.length > 0) Object.assign(held, {id: ids[index], at: index});
   };
   keep(at);
-  return {at, move: by => keep(clamp(at + by, ids.length))};
+  return {
+    at,
+    id: ids[at] ?? '',
+    move: by => keep(clamp(at + by, ids.length)),
+    select: target => {
+      const idx = ids.indexOf(target);
+      if (idx >= 0) keep(idx);
+    },
+  };
 }
 
 export type Problem = {fleet: string; name: string; engine?: string; why: string; token: string};

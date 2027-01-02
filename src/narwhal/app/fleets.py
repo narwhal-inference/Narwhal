@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import json
 import math
 import os
 import shlex
@@ -37,12 +38,14 @@ STATE_MARKS = {
     "ejected": "E",
     "quarantined": "Q",
     "cordoned": "C",
+    "removed": "X",
 }
-ROLE_MARKS = {"prefill": "P", "decode": "D"}
+ROLE_MARKS = {"prefill": "P", "decode": "D", "standby": "S"}
 RATES = ("requests_per_second", "output_tokens_per_second")
 LATENCIES = ("ttft_s", "tpot_s")
 CLOSE_S = 2.0
 SETTLED_SAMPLES = 4
+MAX_EVENTS = 512
 
 
 @dataclass(frozen=True)
@@ -60,7 +63,7 @@ class Source:
     problem: str = ""
     trouble: str = "unreadable"
     target: str = "local"
-    ask: tuple[str, ...] = ()
+    reach: tuple[str, ...] = ()
     saved: SavedFleet | None = None
 
 
@@ -144,7 +147,6 @@ def _names(roots: Iterable[Path]) -> dict[Path, str]:
 
 def _local(root: Path, name: str) -> Source:
     command = f"narwhal dev watch --run {shlex.quote(str(root))}"
-    ask = ("fleet", "ask", "--target", "local", "--run", str(root))
     try:
         config = lifecycle.read(root / "instance.json")
         context = watch.local_context(root, config)
@@ -158,7 +160,7 @@ def _local(root: Path, name: str) -> Source:
             context.slots,
             slo,
             command,
-            ask=ask,
+            reach=("--target", "local", "--run", str(root)),
         )
     except Exception as error:
         detail = str(error) or type(error).__name__
@@ -185,7 +187,7 @@ def _saved(name: str, saved: SavedFleet) -> Source:
         (),
         command=f"narwhal fleet watch --fleet {name}",
         target=saved.target,
-        ask=("fleet", "ask", "--fleet", name),
+        reach=("--fleet", name),
         saved=saved,
     )
 
@@ -236,7 +238,9 @@ class Tracker:
         self.source = source
         self._connect, self._clock = connect, clock
         self._line: Line | None = None
+        self._poll_lock = threading.Lock()
         self._lock = threading.Lock()
+        self._closed = False
         self._window: deque[watch.Sample] = deque()
         self._frames: deque[dict[str, float | None]] = deque(maxlen=watch.TREND_FRAMES)
         self._marks: deque[dict[str, str]] = deque(maxlen=watch.TREND_FRAMES)
@@ -245,6 +249,10 @@ class Tracker:
         self._shown: dict[str, Any] | None = None
         self._answered: float | None = None
         self._times: deque[float] = deque(maxlen=watch.TREND_FRAMES)
+        self._events: deque[tuple[float, str, str, str]] = deque(maxlen=MAX_EVENTS)
+        self._prev_states: dict[str, str] = {}
+        self._prev_lease: tuple[str | None, int | None] | None = None
+        self._configured_cache: tuple[int, tuple[str, ...]] = (-1, ())
         self._about: Mapping[str, Any] = {}
         self._problem = (source.trouble, source.problem) if source.problem else ("", "")
 
@@ -253,36 +261,88 @@ class Tracker:
         """Whether the underlying connection paces its own polling interval."""
         return self._line is not None and self._line.paced
 
+    @property
+    def tokens(self) -> tuple[str, ...]:
+        """Known router control tokens from local discovery and active fleet links."""
+        with self._lock:
+            extra = tuple(str(one) for one in self._about.get("secrets", ()) if one)
+        return tuple(dict.fromkeys((*self.source.tokens, *extra)))
+
     def _redactor(self) -> Redactor:
-        return Redactor((*self.source.tokens, *self._about.get("secrets", ())))
+        return Redactor(self.tokens)
 
     def poll(self) -> bool:
         """Fetch one router sample, update the rolling window, and return success."""
-        at: float | None = None
-        try:
-            if self._line is None:
-                self._line = self._connect(self.source)
-            state, metrics = self._line.fetch()
-            self._about = self._line.about
-            at = self._clock()
-            self._record(watch.parse(at, state, metrics, self.source.address))
-            return True
-        except Exception as error:
-            label, detail = _trouble(error)
-            with self._lock:
-                self._problem = label, self._redactor().text(detail)
-                self._times.append(self._clock() if at is None else at)
-                self._frames.append({})
-                self._marks.append({})
-            return False
+        with self._poll_lock:
+            if self._closed:
+                return False
+            at: float | None = None
+            try:
+                if self._line is None:
+                    self._line = self._connect(self.source)
+                state, metrics = self._line.fetch()
+                with self._lock:
+                    self._about = self._line.about
+                at = self._clock()
+                self._record(watch.parse(at, state, metrics, self.source.address))
+                return True
+            except Exception as error:
+                label, detail = _trouble(error)
+                redacted = self._redactor().text(detail)
+                with self._lock:
+                    self._problem = label, redacted
+                    self._times.append(self._clock() if at is None else at)
+                    self._frames.append({})
+                    self._marks.append({})
+                return False
 
     def close(self) -> None:
         """Close the active fleet connection if open."""
-        if self._line is not None:
-            self._line.close()
+        with self._poll_lock:
+            self._closed = True
+            if self._line is not None:
+                self._line.close()
+                self._line = None
+
+    def _configured_engines(self) -> tuple[str, ...]:
+        """Configured engine IDs from a local run's `fleet.json`, cached by file mtime."""
+        if self.source.saved is not None or not self.source.location:
+            return ()
+        root = Path(self.source.location)
+        candidates = [root / "fleet.json"]
+        life_path = root / "lifecycle.json"
+        if life_path.is_file():
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                life = json.loads(life_path.read_text(encoding="utf-8"))
+                if isinstance(life, Mapping) and life.get("run"):
+                    candidates.insert(0, Path(str(life["run"])) / "fleet.json")
+        fleet_file = next((p for p in candidates if p.is_file()), None)
+        if fleet_file is None:
+            return ()
+        try:
+            mtime_ns = fleet_file.stat().st_mtime_ns
+            if mtime_ns == self._configured_cache[0]:
+                return self._configured_cache[1]
+            parsed = json.loads(fleet_file.read_text(encoding="utf-8"))
+            raw_engines = parsed.get("engines") if isinstance(parsed, Mapping) else ()
+            found = tuple(
+                str(item["iid"])
+                for item in (raw_engines or ())
+                if isinstance(item, Mapping) and item.get("iid")
+            )
+            self._configured_cache = (mtime_ns, found)
+            return found
+        except (OSError, ValueError, TypeError):
+            return ()
+
+    def has(self, engine: str) -> bool:
+        """Whether `engine` belongs to the latest router membership or local `fleet.json`."""
+        with self._lock:
+            known = {str(e["iid"]) for e in (self._shown or {}).get("engines", ())}
+        return engine in known or engine in self._configured_engines()
 
     def view(self, name: str, engine: str) -> list[views.Row]:
-        """Styled text rows for the `explain`, `logs`, or `journal` tab."""
+        """Styled text rows for the `explain`, `details`, `logs`, or `journal` tab."""
         secrets = self._redactor()
         try:
             if name in views.FILES and self.source.saved is not None:
@@ -292,9 +352,14 @@ class Tracker:
             else:
                 with self._lock:
                     latest = self._window[-1].state if self._window else None
+                    about = self._about
                 if latest is None:
                     return [[("the fleet has not answered yet", "muted")]]
-                rows = views.explain(latest, self.source.target)
+                if name == "details":
+                    addr = str(about.get("address") or self.source.address)
+                    rows = views.details(latest, self.source.target, addr, engine)
+                else:
+                    rows = views.explain(latest, self.source.target)
         except Exception as error:
             rows = [[(str(error) or type(error).__name__, "bad")]]
         return [[(secrets.text(text), token) for text, token in row] for row in rows]
@@ -309,7 +374,6 @@ class Tracker:
             window.popleft()
         shown = _finite(watch.view(watch._baseline(window, sample, watch.WINDOW_S), sample))
         total = shown["role_switches"]
-        frame = {key: shown[key]["p95"] for key in LATENCIES} | {key: shown[key] for key in RATES}
         marks = {
             e["iid"]: ROLE_MARKS.get(e["role"] or "", "-") + STATE_MARKS.get(e["state"], "-")
             for e in shown["engines"]
@@ -318,9 +382,50 @@ class Tracker:
             if fresh:
                 self._switched.clear()
                 self._counted = None
-            if self._counted is not None and total > self._counted:
+                self._prev_states.clear()
+                self._prev_lease = None
+            switched_now = self._counted is not None and total > self._counted
+            if switched_now and self._counted is not None:
                 seen = min(total - self._counted, watch.RECENT_SWITCHES)
                 self._switched.extend([sample.at] * seen)
+                recent_flips = list(shown.get("recent_switches") or ())
+                for flip in recent_flips[-seen:]:
+                    before = flip.get("from")
+                    detail = f"{before} to {flip['to']}" if before else f"switched to {flip['to']}"
+                    self._events.append((sample.at, "role_switch", str(flip["iid"]), detail))
+            ha = shown.get("ha")
+            if isinstance(ha, Mapping):
+                cur_lease = (
+                    str(ha["role"]) if ha.get("role") is not None else None,
+                    int(ha["epoch"]) if isinstance(ha.get("epoch"), int) else None,
+                )
+                if self._prev_lease is not None and cur_lease != self._prev_lease:
+                    holder = str(ha.get("holder") or cur_lease[0] or "router")
+                    epoch_note = f"epoch {cur_lease[1]}" if cur_lease[1] is not None else "takeover"
+                    self._events.append((sample.at, "takeover", holder, f"lease {epoch_note}"))
+                self._prev_lease = cur_lease
+            for eng in shown["engines"]:
+                iid, st = str(eng["iid"]), str(eng["state"])
+                prev = self._prev_states.get(iid)
+                if prev is not None and st != prev:
+                    if st in ("ejected", "quarantined"):
+                        self._events.append((sample.at, "ejection", iid, f"{st} from placement"))
+                    elif st in ("draining", "cordoned"):
+                        note = "cordoned to standby" if st == "cordoned" else "draining requests"
+                        self._events.append((sample.at, "drain", iid, note))
+                elif prev is None and st in ("ejected", "quarantined", "draining", "cordoned"):
+                    kind = "ejection" if st in ("ejected", "quarantined") else "drain"
+                    note = "cordoned to standby" if st == "cordoned" else st
+                    self._events.append((sample.at, kind, iid, note))
+            self._prev_states = {str(e["iid"]): str(e["state"]) for e in shown["engines"]}
+            while self._events and sample.at - self._events[0][0] > watch.MAX_WINDOW_S:
+                self._events.popleft()
+            frame: dict[str, float | None] = (
+                {key: shown[key]["p95"] for key in LATENCIES}
+                | {f"{key}_p50": shown[key]["p50"] for key in LATENCIES}
+                | {key: shown[key] for key in RATES}
+                | {"switched": 1.0 if switched_now else None}
+            )
             self._window, self._counted, self._shown = window, total, shown
             self._answered, self._problem = sample.at, ("", "")
             self._times.append(sample.at)
@@ -328,20 +433,22 @@ class Tracker:
             self._marks.append(marks)
 
     def snapshot(self) -> dict[str, Any]:
-        """Serializable fleet status, engine history, and latency series for the UI."""
+        """Serializable fleet status, engine history, events, and latency series for the UI."""
         with self._lock:
             shown, frames, now = self._shown, list(self._frames), self._clock()
             source, marks = self.source, list(self._marks)
             (trouble, error), answered = self._problem, self._answered
             switched, times, about = list(self._switched), list(self._times), self._about
+            raw_events = list(self._events)
+        address = str(about.get("address") or source.address)
         base = {
             "name": source.name,
             "location": source.location,
-            "address": about.get("address") or source.address,
+            "address": address,
             "model": about.get("model") or source.model,
             "slots": about.get("slots") or source.slots,
             "target": source.target,
-            "asks": bool(source.ask),
+            "reach": bool(source.reach),
             "step_s": _step(times),
             "command": source.command,
             "reachable": shown is not None and not trouble,
@@ -350,18 +457,68 @@ class Tracker:
             "error": error,
             "silent_s": None if answered is None else round(now - answered, 1),
         }
+        events = [
+            {
+                "fleet": source.name,
+                "kind": kind,
+                "engine": target,
+                "detail": detail,
+                "age_s": max(0, round(now - at)),
+            }
+            for at, kind, target, detail in reversed(raw_events)
+            if now - at <= watch.MAX_WINDOW_S
+        ]
         if shown is None:
-            return {**base, "engines": [], "figures": None}
+            return {**base, "engines": [], "routers": [], "events": events, "figures": None}
         slo = shown.get("slo") or {}
         recent = shown["recent_switches"]
         known = [round(now - at) for at in switched[-len(recent) :]] if recent else []
         ages: list[int | None] = [None] * (len(recent) - len(known)) + list(known)
+        engine_list = [self._engine(engine, marks) for engine in shown["engines"]]
+        present_ids = {item["id"] for item in engine_list}
+        engine_list.extend(
+            self._engine(
+                {"iid": conf_id, "role": "-", "requests": 0, "state": "removed"},
+                marks,
+            )
+            for conf_id in self._configured_engines()
+            if conf_id not in present_ids
+        )
+        ha = shown.get("ha")
+        primary_role = str(ha["role"]) if isinstance(ha, Mapping) and ha.get("role") else "primary"
+        routers = [
+            {
+                "id": "router",
+                "role": primary_role,
+                "address": address,
+                "state": trouble if trouble else "ready",
+                "epoch": ha.get("epoch") if isinstance(ha, Mapping) else None,
+            }
+        ]
+        if isinstance(ha, Mapping) and ha:
+            routers.append(
+                {
+                    "id": "standby-router",
+                    "role": "standby",
+                    "address": "standby",
+                    "state": "shadowing",
+                    "epoch": ha.get("epoch"),
+                }
+            )
         return {
             **base,
-            "engines": [self._engine(engine, marks) for engine in shown["engines"]],
+            "engines": engine_list,
+            "routers": routers,
+            "events": events,
+            "switch_frames": [idx for idx, f in enumerate(frames) if f.get("switched")],
             "figures": {
                 **{
-                    key: {**shown[key], "series": [f.get(key) for f in frames]} for key in LATENCIES
+                    key: {
+                        **shown[key],
+                        "series": [f.get(key) for f in frames],
+                        "p50_series": [f.get(f"{key}_p50") for f in frames],
+                    }
+                    for key in LATENCIES
                 },
                 **{
                     key: {"value": shown[key], "series": [f.get(key) for f in frames]}

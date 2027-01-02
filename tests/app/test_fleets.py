@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import os
@@ -372,6 +373,7 @@ def _dense_76_engine_tick(tick: int) -> tuple[dict[str, object], str]:
     return state, metrics
 
 
+@pytest.mark.timeout(25)
 def test_ten_minutes_of_76_engine_samples_slims_older_states_and_bounds_memory(source):
     tick_iter = iter(range(600))
 
@@ -410,3 +412,146 @@ def test_ten_minutes_of_76_engine_samples_slims_older_states_and_bounds_memory(s
     assert abs(end_window_bytes - mid_window_bytes) < 1024
     explain_rows = ["".join(part for part, _ in row) for row in made.view("explain", "")]
     assert any("prefill" in line and "decode" in line for line in explain_rows)
+
+
+def test_event_timeline_records_switches_drains_ejections_takeovers_and_prunes_window(source):
+    clock = [0.0]
+    line = Scripted(
+        answer(
+            10,
+            ("n1", "n2"),
+            ha={"role": "primary", "epoch": 1, "holder": "r1"},
+            flips=[],
+        ),
+        answer(
+            20,
+            ("n1", "n2"),
+            draining=["n2"],
+            ha={"role": "primary", "epoch": 1, "holder": "r1"},
+            flips=[{"iid": "n2", "from": "prefill", "to": "decode", "at": 10.0}],
+            control={"flips": {"to_prefill": 0, "to_decode": 1}},
+        ),
+        answer(
+            30,
+            ("n1",),
+            ejected=["n9"],
+            ha={"role": "primary", "epoch": 2, "holder": "r2"},
+            flips=[{"iid": "n2", "from": "prefill", "to": "decode", "at": 10.0}],
+            control={"flips": {"to_prefill": 0, "to_decode": 1}},
+        ),
+        answer(
+            40,
+            ("n1",),
+            ha={"role": "primary", "epoch": 2, "holder": "r2"},
+            flips=[],
+            control={"flips": {"to_prefill": 0, "to_decode": 1}},
+        ),
+    )
+    made = Tracker(source("prod"), connect=lambda _: line, clock=lambda: clock[0])
+
+    clock[0] = 0.0
+    assert made.poll()
+    clock[0] = 10.0
+    assert made.poll()
+    clock[0] = 25.0
+    assert made.poll()
+
+    events = made.snapshot()["events"]
+    kinds = {item["kind"] for item in events}
+    assert kinds == {"role_switch", "drain", "ejection", "takeover"}
+    assert all(item["fleet"] == "prod" and isinstance(item["age_s"], int) for item in events)
+
+    clock[0] = 400.0
+    assert made.poll()
+    assert made.snapshot()["events"] == []
+
+
+def test_configured_engines_missing_from_membership_appear_as_removed(tmp_path):
+    root = run_directory(tmp_path / "dev", router_url="http://127.0.0.1:18000")
+    (root / "fleet.json").write_text(
+        json.dumps({"engines": [{"iid": "n1"}, {"iid": "n9"}, {"iid": "n3"}]})
+    )
+    [src] = fleets.local_sources([root])
+    made = tracker(src, answer(10))
+
+    snap = made.snapshot()
+    by_id = {item["id"]: item["state"] for item in snap["engines"]}
+    assert by_id == {"n1": "live", "n9": "live", "n3": "removed"}
+    assert made.has("n3")
+
+
+def test_concurrent_tracker_poll_serializes_event_loop_line_and_respects_close(source):
+    entered = threading.Event()
+    release = threading.Event()
+    connects = 0
+    fetches = 0
+
+    class EventLoopLine:
+        paced = False
+
+        def __init__(self) -> None:
+            nonlocal connects
+            connects += 1
+            self.about: dict[str, object] = {}
+            self._loop = asyncio.new_event_loop()
+            self.closed = False
+
+        def fetch(self):
+            nonlocal fetches
+            fetches += 1
+            if fetches == 1:
+                entered.set()
+            else:
+                release.set()
+            return self._loop.run_until_complete(self._read(fetches))
+
+        async def _read(self, call_no: int):
+            if call_no == 1:
+                await asyncio.get_running_loop().run_in_executor(None, release.wait, 0.02)
+            return answer(10)
+
+        def close(self) -> None:
+            self.closed = True
+            self._loop.close()
+
+    made = Tracker(source("ssh"), connect=lambda _: EventLoopLine())
+    outcomes: list[bool] = []
+    t1 = threading.Thread(target=lambda: outcomes.append(made.poll()))
+    t2 = threading.Thread(target=lambda: (entered.wait(1.0), outcomes.append(made.poll()))[-1])
+    t1.start()
+    t2.start()
+    t1.join(5.0)
+    t2.join(5.0)
+
+    assert outcomes == [True, True]
+    assert made.snapshot()["error"] == ""
+    assert connects == 1
+
+    made.close()
+    assert not made.poll()
+    assert connects == 1
+
+
+def test_event_timeline_records_cordoned_engine_after_transient_membership_gap(source):
+    clock = [0.0]
+    line = Scripted(
+        answer(10, ("n1", "n3")),
+        answer(20, ("n1",)),
+        answer(30, ("n1",), cordoned=[{"iid": "n3"}]),
+    )
+    made = Tracker(source("ssh"), connect=lambda _: line, clock=lambda: clock[0])
+
+    for tick in (0.0, 5.0, 10.0):
+        clock[0] = tick
+        assert made.poll()
+
+    events = made.snapshot()["events"]
+    assert events == [
+        {
+            "fleet": "ssh",
+            "kind": "drain",
+            "engine": "n3",
+            "detail": "cordoned to standby",
+            "age_s": 0,
+        }
+    ]
