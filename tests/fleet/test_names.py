@@ -401,8 +401,11 @@ def started(monkeypatch):
     seen = {}
 
     def run(args):
-        store = Path(json.loads(args.fleet.read_text())["spec"]["ssh"]["knownHosts"])
-        seen.update(vars(args), cwd=Path.cwd(), known_hosts=store.read_text().strip())
+        doc = json.loads(args.fleet.read_text()) if getattr(args, "fleet", None) else {}
+        ssh = (doc.get("spec") or {}).get("ssh") or {}
+        known = Path(ssh["knownHosts"]).read_text().strip() if ssh.get("knownHosts") else ""
+        seen.clear()
+        seen.update(vars(args), cwd=Path.cwd(), known_hosts=known)
         return 0
 
     monkeypatch.setattr(fleet_cli, "run", run)
@@ -680,6 +683,17 @@ def test_folder_skips_deploy_init_and_config_and_enter_resolves_string_paths(
 
     assert command.main(["deploy", "plan", "--fleet", "prod", "--model", "Qwen/Qwen3-8B"]) == 0
     assert started["model"] == "Qwen/Qwen3-8B"
+    assert Path.cwd() == here
+
+    k8s_home = tmp_path / "k8s-home"
+    k8s_home.mkdir()
+    k8s_fleet = k8s_home / "narwhal-fleet.yaml"
+    k8s_fleet.write_text(json.dumps({"kind": "NarwhalFleet", "metadata": {"namespace": "east"}}))
+    names.add("k8s-manifest", str(k8s_fleet))
+    uid = "01234567-89ab-cdef-0123-456789abcdef"
+    assert command.main(["deploy", "plan", "--fleet", "k8s-manifest", "--reuse-from", uid]) == 0
+    assert started["reuse_from"] == uid
+    assert started["cwd"] == k8s_home
     assert Path.cwd() == here
 
     from narwhal.deployment import cli as deploy_cli

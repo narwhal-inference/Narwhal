@@ -35,7 +35,6 @@ ALWAYS_PATH_ARGS = frozenset(
         "known_hosts",
         "limits",
         "out",
-        "reuse_from",
         "samples",
         "stores",
     }
@@ -340,16 +339,20 @@ def folder(argv: Sequence[str], parser: argparse.ArgumentParser) -> Path | None:
     return directory
 
 
-def _absolute(name: str, value: Any, command: str) -> Any:
+def _absolute(name: str, value: Any, command: str, target: str) -> Any:
     if isinstance(value, Path):
         return value.absolute()
     if type(value) in (list, tuple):
-        return type(value)(_absolute(name, one, command) for one in value)
+        return type(value)(_absolute(name, one, command, target) for one in value)
     if isinstance(value, str) and value:
         as_path = Path(value).expanduser()
-        if name in ALWAYS_PATH_ARGS or (
-            name in EXISTING_PATH_ARGS
-            and (as_path.exists() or (name == "base" and command == "check"))
+        if (
+            name in ALWAYS_PATH_ARGS
+            or (name == "reuse_from" and target != "kubernetes")
+            or (
+                name in EXISTING_PATH_ARGS
+                and (as_path.exists() or (name == "base" and command == "check"))
+            )
         ):
             return str(as_path.absolute())
     return value
@@ -361,9 +364,10 @@ def enter(
     """Resolve user-supplied paths against `cwd` and change into `directory`."""
     defaults = {id(action.default) for action in _leaf(parser, argv)[1]._actions}
     top = str(getattr(args, "command", ""))
+    target = str(getattr(args, "target", ""))
     for name, value in vars(args).items():
         if id(value) not in defaults:
-            setattr(args, name, _absolute(name, value, top))
+            setattr(args, name, _absolute(name, value, top, target))
     os.chdir(directory)
 
 
