@@ -238,7 +238,8 @@ class Host:
                     return
                 self._handle(message)
             except queue.Empty:
-                self._send(self._board.snapshot())
+                if self._ready:
+                    self._send(self._board.snapshot())
             except KeyboardInterrupt:
                 continue
 

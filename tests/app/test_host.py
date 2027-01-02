@@ -190,6 +190,27 @@ def test_the_app_receives_no_credential(source, stand_in, tmp_path, monkeypatch)
     assert not [name for name in environment if "TOKEN" in name or "KEY" in name]
 
 
+def test_hello_precedes_state_when_startup_exceeds_push_interval(
+    source, stand_in, tmp_path, monkeypatch
+):
+    seen = tmp_path / "seen.json"
+    binary = stand_in(
+        "import time\n"
+        "time.sleep(0.06)\n"
+        'writes.write(\'{"type":"ready"}\\n\')\n'
+        "got = [reads.readline(), reads.readline()]\n"
+        f"json.dump(got, open({str(seen)!r}, 'w'))\n"
+    )
+    monkeypatch.setattr(host.termios, "tcgetattr", lambda _: [])
+    monkeypatch.setattr(host, "PUSH_S", 0.01)
+    board = Board(lambda: [source()], connect=lambda _: Scripted(answer(), repeat=True))
+
+    assert host.Host(binary, board).run() == 0
+
+    messages = json.loads(seen.read_text())
+    assert [json.loads(line)["type"] for line in messages] == ["hello", "state"]
+
+
 STANDS_IN = """
 import sys
 from narwhal.app import host, node
