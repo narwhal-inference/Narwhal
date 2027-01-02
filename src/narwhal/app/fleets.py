@@ -238,7 +238,9 @@ class Tracker:
         self.source = source
         self._connect, self._clock = connect, clock
         self._line: Line | None = None
+        self._poll_lock = threading.Lock()
         self._lock = threading.Lock()
+        self._closed = False
         self._window: deque[watch.Sample] = deque()
         self._frames: deque[dict[str, float | None]] = deque(maxlen=watch.TREND_FRAMES)
         self._marks: deque[dict[str, str]] = deque(maxlen=watch.TREND_FRAMES)
@@ -264,28 +266,34 @@ class Tracker:
 
     def poll(self) -> bool:
         """Fetch one router sample, update the rolling window, and return success."""
-        at: float | None = None
-        try:
-            if self._line is None:
-                self._line = self._connect(self.source)
-            state, metrics = self._line.fetch()
-            self._about = self._line.about
-            at = self._clock()
-            self._record(watch.parse(at, state, metrics, self.source.address))
-            return True
-        except Exception as error:
-            label, detail = _trouble(error)
-            with self._lock:
-                self._problem = label, self._redactor().text(detail)
-                self._times.append(self._clock() if at is None else at)
-                self._frames.append({})
-                self._marks.append({})
-            return False
+        with self._poll_lock:
+            if self._closed:
+                return False
+            at: float | None = None
+            try:
+                if self._line is None:
+                    self._line = self._connect(self.source)
+                state, metrics = self._line.fetch()
+                self._about = self._line.about
+                at = self._clock()
+                self._record(watch.parse(at, state, metrics, self.source.address))
+                return True
+            except Exception as error:
+                label, detail = _trouble(error)
+                with self._lock:
+                    self._problem = label, self._redactor().text(detail)
+                    self._times.append(self._clock() if at is None else at)
+                    self._frames.append({})
+                    self._marks.append({})
+                return False
 
     def close(self) -> None:
         """Close the active fleet connection if open."""
-        if self._line is not None:
-            self._line.close()
+        with self._poll_lock:
+            self._closed = True
+            if self._line is not None:
+                self._line.close()
+                self._line = None
 
     def _configured_engines(self) -> tuple[str, ...]:
         """Configured engine IDs from a local run's `fleet.json`, cached by file mtime."""

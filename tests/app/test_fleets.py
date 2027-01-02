@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import os
@@ -476,3 +477,55 @@ def test_configured_engines_missing_from_membership_appear_as_removed(tmp_path):
     by_id = {item["id"]: item["state"] for item in snap["engines"]}
     assert by_id == {"n1": "live", "n9": "live", "n3": "removed"}
     assert made.has("n3")
+
+
+def test_concurrent_tracker_poll_serializes_event_loop_line_and_respects_close(source):
+    entered = threading.Event()
+    release = threading.Event()
+    connects = 0
+    fetches = 0
+
+    class EventLoopLine:
+        paced = False
+
+        def __init__(self) -> None:
+            nonlocal connects
+            connects += 1
+            self.about: dict[str, object] = {}
+            self._loop = asyncio.new_event_loop()
+            self.closed = False
+
+        def fetch(self):
+            nonlocal fetches
+            fetches += 1
+            if fetches == 1:
+                entered.set()
+            else:
+                release.set()
+            return self._loop.run_until_complete(self._read(fetches))
+
+        async def _read(self, call_no: int):
+            if call_no == 1:
+                await asyncio.get_running_loop().run_in_executor(None, release.wait, 0.02)
+            return answer(10)
+
+        def close(self) -> None:
+            self.closed = True
+            self._loop.close()
+
+    made = Tracker(source("ssh"), connect=lambda _: EventLoopLine())
+    outcomes: list[bool] = []
+    t1 = threading.Thread(target=lambda: outcomes.append(made.poll()))
+    t2 = threading.Thread(target=lambda: (entered.wait(1.0), outcomes.append(made.poll()))[-1])
+    t1.start()
+    t2.start()
+    t1.join(5.0)
+    t2.join(5.0)
+
+    assert outcomes == [True, True]
+    assert made.snapshot()["error"] == ""
+    assert connects == 1
+
+    made.close()
+    assert not made.poll()
+    assert connects == 1
